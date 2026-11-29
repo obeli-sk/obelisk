@@ -2024,17 +2024,25 @@ pub(crate) enum CloudToken {
     New {
         #[arg(long)]
         name: String,
-        /// Save the server-issued token in a new private file. Lost responses require revocation and replacement.
-        #[arg(long)]
-        token_file: PathBuf,
+        /// Save the server-issued token to a private file.
+        // backcompat: 0.43.0-rc.20 used --token-file.
+        #[arg(long, short, alias = "token-file", value_name = "FILE")]
+        output: PathBuf,
+        /// Overwrite an existing output file.
+        #[arg(long, short)]
+        force: bool,
         /// Restrict access to this app; repeat for multiple apps.
         #[arg(long, value_name = "APP_NAME", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         scope: Vec<String>,
-        /// Absolute expiry in RFC 3339 format.
+        /// Absolute expiry in RFC 3339 format. Defaults to the parent token's expiry.
         #[arg(long)]
         expires_at: Option<jiff::Timestamp>,
     },
-    List,
+    List {
+        /// Include revoked tokens.
+        #[arg(long)]
+        show_revoked: bool,
+    },
     Get {
         id: String,
     },

@@ -3,8 +3,19 @@ use serde_json::{Value, json};
 
 #[tokio::test]
 async fn cloud_output() {
+    const PARENT_EXPIRY: i64 = 2_524_608_000;
+    const PARENT_EXPIRY_TEXT: &str = "2050-01-01T00:00:00Z";
+    const PARENT_GROUP: &str = "1234567890abcdef";
     let app = json!({
         "app_name":"demo", "status":"running", "hostname":"demo.example.com"
+    });
+    let parent = json!({
+        "token_id":"parent", "token_group":PARENT_GROUP, "name":"parent-token",
+        "creation":{"global":true}, "revoked":false, "expires_at":PARENT_EXPIRY
+    });
+    let revoked = json!({
+        "token_id":"revoked", "name":"old-revoked-token",
+        "creation":{"global":true}, "revoked":true, "expires_at":null
     });
     let router = Router::new()
         .route(
@@ -51,22 +62,33 @@ async fn cloud_output() {
                 }], "next":"1795361281548908094"}))
             }),
         )
-        .route("/v1/tokens", get(|| async { Json(json!({"tokens":[]})) }).post(|Json(body): Json<Value>| async move {
+        .route("/v1/tokens", get({
+            let tokens = json!({"tokens":[revoked, parent]});
+            move || {
+                let tokens = tokens.clone();
+                async move { Json(tokens) }
+            }
+        }).post(|Json(body): Json<Value>| async move {
             assert!(body.get("hash").is_none());
             assert!(body["global"] == true || !body["apps"].as_array().unwrap().is_empty());
-            Json(json!({"token_id":"T_ID", "token":"obk_secret", "name":body["name"], "creation":body, "revoked":false, "expires_at":null}))
+            let expiry = body["expires_at"].as_i64().unwrap();
+            assert!(expiry <= PARENT_EXPIRY);
+            Json(json!({"token_id":"T_ID", "token":"obk_secret", "name":body["name"], "creation":body, "revoked":false, "expires_at":expiry}))
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("app.toml"), "invalid TOML [").unwrap();
-    let run = async |args: &[&str]| {
-        let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_obelisk"))
+    let invoke = async |args: &[&str]| {
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_obelisk"))
             .arg("cloud")
             .args(args)
             .current_dir(directory.path())
-            .env("OBELISK_CLOUD_API_TOKEN", "test-token")
+            .env(
+                "OBELISK_CLOUD_API_TOKEN",
+                format!("obk_{PARENT_GROUP}_{}", "a".repeat(64)),
+            )
             .env("OBELISK_CLOUD_API_URL", &origin)
             .env("OBELISK_CLOUD_APPS_DOMAIN", "example.com")
             .env(
@@ -80,7 +102,10 @@ async fn cloud_output() {
             .env("OBELISK_APP_API_URL", "https://ignored.example.com")
             .output()
             .await
-            .unwrap();
+            .unwrap()
+    };
+    let run = async |args: &[&str]| {
+        let output = invoke(args).await;
         assert!(
             output.status.success(),
             "{}",
@@ -132,39 +157,89 @@ async fn cloud_output() {
             parsed,
             match command[..] {
                 ["app", "list"] => json!({"apps":[app]}),
-                _ => json!({"tokens":[]}),
+                _ => json!({"tokens":[parent]}),
             }
         );
     }
-    let account = run(&[
+    let list = run(&["token", "list"]).await.1;
+    assert!(
+        list.contains("parent-token") && !list.contains("old-revoked-token"),
+        "{list}"
+    );
+    let list = run(&["token", "list", "--show-revoked"]).await.1;
+    assert!(list.contains("old-revoked-token"), "{list}");
+    let (json, _) = run(&["token", "list", "--show-revoked", "--json"]).await;
+    assert_eq!(
+        serde_json::from_str::<Value>(&json).unwrap(),
+        json!({"tokens":[revoked, parent]})
+    );
+    let account = run(&["token", "new", "--name", "laptop", "-o", "account.token"])
+        .await
+        .1;
+    assert!(account.contains("scope: account-wide"), "{account}");
+    assert!(
+        account.contains(&format!(
+            "Inherited the parent token's expiry of {PARENT_EXPIRY_TEXT}"
+        )),
+        "{account}"
+    );
+    let (stdout, stderr) = run(&[
         "token",
         "new",
         "--name",
-        "laptop",
-        "--token-file",
-        "account.token",
+        "json",
+        "--output",
+        "json.token",
+        "--json",
     ])
-    .await
-    .1;
-    assert!(account.contains("scope: account-wide"), "{account}");
+    .await;
+    let token: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(token["expires_at"], PARENT_EXPIRY);
+    assert_eq!(token["token_file"], "json.token");
+    assert!(token.get("token").is_none());
+    assert!(stderr.contains(PARENT_EXPIRY_TEXT), "{stderr}");
     let scoped = run(&[
         "token",
         "new",
         "--name",
         "ci",
-        "--token-file",
+        "--output",
         "ci.token",
         "--scope",
         "demo",
         "--scope",
         "worker",
+        "--expires-at",
+        "2049-12-31T00:00:00Z",
     ])
     .await
     .1;
     assert!(scoped.contains("scope: demo, worker"), "{scoped}");
+    assert!(scoped.contains("2049-12-31T00:00:00Z"), "{scoped}");
+    assert!(!scoped.contains("Inherited"), "{scoped}");
     assert_eq!(
         std::fs::read_to_string(directory.path().join("ci.token")).unwrap(),
         "obk_secret"
     );
+    let rejected = invoke(&[
+        "token",
+        "new",
+        "--name",
+        "too-long",
+        "--output",
+        "too-long.token",
+        "--expires-at",
+        "2050-01-02T00:00:00Z",
+    ])
+    .await;
+    assert!(!rejected.status.success());
+    let error = String::from_utf8(rejected.stderr).unwrap();
+    assert!(
+        error.contains(&format!(
+            "Requested expiry exceeds the parent token's expiry of {PARENT_EXPIRY_TEXT}"
+        )),
+        "{error}"
+    );
+    assert!(!directory.path().join("too-long.token").exists());
     server.abort();
 }

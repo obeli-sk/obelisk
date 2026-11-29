@@ -29,7 +29,7 @@ impl From<&Cloud> for Summary {
             Cloud::Status(_) => Self::Account,
             Cloud::Events(_) => Self::Events,
             Cloud::Token(CloudTokenArgs {
-                command: CloudToken::List,
+                command: CloudToken::List { .. },
                 ..
             }) => Self::Tokens,
             Cloud::Token(CloudTokenArgs {
