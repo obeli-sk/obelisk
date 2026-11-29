@@ -556,55 +556,138 @@ async fn policy(path: &Path) -> anyhow::Result<LocalConfig> {
         .with_context(|| format!("Invalid app config {}", path.display()))?;
     Ok(config)
 }
-async fn token_command(client: &Client, command: CloudToken) -> anyhow::Result<Value> {
+fn token_group(token: &SecretString) -> Option<&str> {
+    let (group, _) = token
+        .expose_secret()
+        .strip_prefix("obk_")?
+        .split_once('_')?;
+    Some(group)
+}
+
+async fn parent_token_expiry(
+    client: &Client,
+    path: &[&str],
+    api_token: Option<&SecretString>,
+) -> anyhow::Result<Option<i64>> {
+    let Some(group) = api_token.and_then(token_group) else {
+        return Ok(None);
+    };
+    let value = client
+        .request(Method::GET, path, None, Kind::Read)
+        .await
+        .context("Cannot look up the parent token's expiry")?;
+    let expiry = value["tokens"]
+        .as_array()
+        .and_then(|tokens| tokens.iter().find(|token| token["token_group"] == group))
+        .and_then(|token| token.get("expires_at"))
+        .context("Token list is missing the parent token's expiry")?;
+    if expiry.is_null() {
+        Ok(None)
+    } else {
+        Ok(Some(
+            expiry.as_i64().context("Invalid parent token expiry")?,
+        ))
+    }
+}
+
+fn token_expiry_text(expiry: i64) -> String {
+    jiff::Timestamp::from_second(expiry)
+        .map_or_else(|_| expiry.to_string(), |timestamp| timestamp.to_string())
+}
+
+async fn token_command(
+    client: &Client,
+    api_token: Option<&SecretString>,
+    command: CloudToken,
+) -> anyhow::Result<Value> {
     let mut path = vec!["v1", "tokens"];
     match &command {
         CloudToken::New {
             name,
-            token_file,
+            output,
+            force,
             scope,
             expires_at,
             ..
         } => {
-            use std::io::Write as _;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
-            let mut file = options
-                .open(token_file)
-                .context("Cannot create private token file; use a new path")?;
-            let expires_at = expires_at
-                .map(|date| u64::try_from(date.as_second()))
-                .transpose()
-                .context("Expiry must be after the Unix epoch")?;
-            let result = client.request(Method::POST, &path, Some(json!({"name":name,"global":scope.is_empty(),"apps":scope,"expires_at":expires_at})), Kind::Read).await;
-            let mut value = match result {
-                Ok(value) => value,
-                Err(error) => {
-                    drop(file);
-                    let _ = std::fs::remove_file(token_file);
-                    return Err(error).context("Token issuance failed; if the response was lost, list tokens and revoke the inaccessible token before creating a replacement");
+            use std::io::{ErrorKind, Write as _};
+            match output.symlink_metadata() {
+                Ok(metadata) => {
+                    ensure!(!metadata.is_dir(), "Token output path is a directory");
+                    ensure!(
+                        *force,
+                        "Token output file already exists. Use --force to overwrite it"
+                    );
                 }
-            };
-            let token = value.as_object_mut().and_then(|value| value.remove("token"))
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("Cannot inspect the token output path"),
+            }
+            let expires_at = expires_at.map(jiff::Timestamp::as_second);
+            ensure!(
+                expires_at.is_none_or(|expiry| expiry >= 0),
+                "Expiry must be after the Unix epoch"
+            );
+            let directory = output
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            let mut file = tempfile::NamedTempFile::new_in(directory)
+                .context("Cannot create private token file")?;
+            let parent_expiry = parent_token_expiry(client, &path, api_token).await?;
+            if let Some((expiry, limit)) = expires_at.zip(parent_expiry) {
+                ensure!(
+                    expiry <= limit,
+                    "Requested expiry exceeds the parent token's expiry of {}. Pass an earlier or equal --expires-at",
+                    token_expiry_text(limit)
+                );
+            }
+            let mut value = client
+                .request(
+                    Method::POST,
+                    &path,
+                    Some(json!({"name":name,"global":scope.is_empty(),"apps":scope,"expires_at":expires_at.or(parent_expiry)})),
+                    Kind::Read,
+                )
+                .await
+                .context("Token issuance failed. If the response was lost, list tokens and revoke the inaccessible token before creating a replacement")?;
+            let token = value
+                .as_object_mut()
+                .and_then(|value| value.remove("token"))
                 .and_then(|value| value.as_str().map(str::to_owned))
-                .context("Missing issued credential; list tokens and revoke the inaccessible token before creating a replacement")?;
+                .context("Missing issued credential. List tokens and revoke the inaccessible token before creating a replacement")?;
             file.write_all(token.as_bytes())
-                .and_then(|()| file.sync_all())
+                .and_then(|()| file.as_file().sync_all())
+                .and_then(|()| {
+                    if *force {
+                        file.persist(output)
+                    } else {
+                        file.persist_noclobber(output)
+                    }
+                    .map_err(|error| error.error)
+                })
                 .with_context(|| {
                     format!(
-                        "Cannot save issued token {}; revoke it before creating a replacement",
-                        value["token_id"]
+                        "Cannot save issued token {} to {}. Revoke it before creating a replacement",
+                        value["token_id"],
+                        output.display()
                     )
                 })?;
-            value["token_file"] = json!(token_file);
+            if let Some(expiry) = parent_expiry.filter(|_| expires_at.is_none()) {
+                eprintln!(
+                    "Inherited the parent token's expiry of {}.",
+                    token_expiry_text(expiry)
+                );
+            }
+            value["token_file"] = json!(output);
             Ok(value)
         }
-        CloudToken::List => client.request(Method::GET, &path, None, Kind::Read).await,
+        CloudToken::List { show_revoked } => {
+            let mut value = client.request(Method::GET, &path, None, Kind::Read).await?;
+            if !show_revoked && let Some(tokens) = value["tokens"].as_array_mut() {
+                tokens.retain(|token| token["revoked"] != true);
+            }
+            Ok(value)
+        }
         CloudToken::Get { id, .. } | CloudToken::Revoke { id, .. } => {
             path.push(id);
             client
@@ -845,7 +928,9 @@ async fn execute(session: &Session, command: Cloud) -> anyhow::Result<Value> {
     let client = session.client()?;
     match command {
         Cloud::Auth(_) => unreachable!("handled in run"),
-        Cloud::Token(args) => token_command(&client, args.command).await,
+        Cloud::Token(args) => {
+            token_command(&client, session.api_token.as_ref(), args.command).await
+        }
         Cloud::Status(_) => {
             client
                 .request(Method::GET, &["v1", "account"], None, Kind::Read)
@@ -1585,7 +1670,7 @@ mod tests {
             "new",
             "--name",
             "laptop",
-            "--token-file",
+            "--output",
             path.to_str().unwrap(),
         ];
         state.lock().unwrap().error = true;
@@ -1593,13 +1678,26 @@ mod tests {
         assert!(!path.exists());
         state.lock().unwrap().error = false;
         args(&origin, &command).execute().await.unwrap();
-        let token = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(token, format!("obk_{}_{}", "a".repeat(32), "b".repeat(64)));
+        let token = format!("obk_{}_{}", "a".repeat(32), "b".repeat(64));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), token);
+        std::fs::write(&path, "old token").unwrap();
         assert!(args(&origin, &command).execute().await.is_err());
+        let mut force_command = command.to_vec();
+        force_command.push("--force");
+        state.lock().unwrap().error = true;
+        assert!(args(&origin, &force_command).execute().await.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old token");
+        state.lock().unwrap().error = false;
+        args(&origin, &force_command).execute().await.unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), token);
         let state = state.lock().unwrap();
-        assert_eq!(state.received.len(), 2);
-        assert_eq!(state.received[0], state.received[1]);
+        assert_eq!(state.received.len(), 4);
+        assert!(
+            state
+                .received
+                .iter()
+                .all(|request| request == &state.received[0])
+        );
         assert_eq!(state.received[0].0, "POST /prefix/v1/tokens");
         assert_eq!(
             state.received[0].1,
@@ -1627,7 +1725,7 @@ mod tests {
                 "new",
                 "--name",
                 "ci",
-                "--token-file",
+                "-o",
                 path.to_str().unwrap(),
                 "--scope",
                 "app-1",
@@ -1648,14 +1746,7 @@ mod tests {
     #[test]
     fn cloud_token_rejects_empty_scopes_and_unrelated_options() {
         let base = [
-            "obelisk",
-            "cloud",
-            "token",
-            "new",
-            "--name",
-            "ci",
-            "--token-file",
-            "ci.token",
+            "obelisk", "cloud", "token", "new", "--name", "ci", "--output", "ci.token",
         ];
         for extra in [
             vec!["--scope", ""],

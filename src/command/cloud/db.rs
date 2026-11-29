@@ -79,11 +79,7 @@ impl DbRestore {
             .as_ref()
             .context("An API token is required to read the database replica")?;
         // The replica accepts an `obk_<group>_<secret>` token as the S3 secret, its group as the key ID.
-        let Some((group, _)) = token
-            .expose_secret()
-            .strip_prefix("obk_")
-            .and_then(|rest| rest.split_once('_'))
-        else {
+        let Some(group) = super::token_group(token) else {
             bail!(
                 "The API token is not an `obk_` token, which reading the database replica requires"
             );

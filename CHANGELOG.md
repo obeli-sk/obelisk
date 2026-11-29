@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- *(cloud)* `cloud token new` inherits the current token's expiry unless `--expires-at` is set.
+  Use `-o` / `--output` for the private token file and `--force` to replace an existing file.
+  `cloud token list` hides revoked tokens unless `--show-revoked` is set.
 - *(server)* A local `app_name` may contain interior underscores, e.g. `demo_agent`. Cloud app names
   stay DNS labels, so a template can use an underscore to work locally while forcing a rename
   (in app.toml or with `--app`) before `cloud app push`.

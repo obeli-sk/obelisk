@@ -101,12 +101,18 @@
                   "required": true
                 },
                 {
-                  "name": "--token-file",
-                  "help": "Save the server-issued token in a new private file. Lost responses require revocation and replacement",
+                  "name": "--output",
+                  "short": "o",
+                  "help": "Save the server-issued token to a private file",
                   "required": true,
                   "accepts": {
                     "path": true
                   }
+                },
+                {
+                  "name": "--force",
+                  "short": "f",
+                  "help": "Overwrite an existing output file"
                 },
                 {
                   "name": "--scope",
@@ -114,12 +120,18 @@
                 },
                 {
                   "name": "--expires-at",
-                  "help": "Absolute expiry in RFC 3339 format"
+                  "help": "Absolute expiry in RFC 3339 format. Defaults to the parent token's expiry"
                 }
               ]
             },
             {
-              "name": "list"
+              "name": "list",
+              "options": [
+                {
+                  "name": "--show-revoked",
+                  "help": "Include revoked tokens"
+                }
+              ]
             },
             {
               "name": "get",
