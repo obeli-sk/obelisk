@@ -448,12 +448,7 @@ pub(super) fn endpoints(out: &mut String, endpoints: &Value, api: &str) {
 /// Plan, hold, apps, this month's allowances and the latest events.
 fn account(out: &mut String, value: &Value) {
     let plan = &value["plan"];
-    let _ = writeln!(
-        out,
-        "{} plan, ${} per month",
-        text(plan, "name", "Unknown"),
-        plan["price_usd"]
-    );
+    let _ = writeln!(out, "{} plan", text(plan, "name", "Unknown"));
     if !value["hold"].is_null() {
         let _ = writeln!(
             out,
@@ -827,7 +822,7 @@ mod tests {
         }));
         assert_eq!(
             out,
-            "Hobby plan, $15 per month\n\
+            "Hobby plan\n\
              Apps stopped: Writes and lists used up.\n\
              \n\
              Apps (2 of 4):\n  demo: stopped\n  old: disabled\n\
