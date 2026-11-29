@@ -76,7 +76,9 @@ impl From<&Cloud> for Summary {
                     CloudApp::Apply { .. } | CloudApp::Enable { .. } | CloudApp::Disable { .. } => {
                         Self::Lifecycle
                     }
-                    CloudApp::Delete { .. } => Self::Message("App deleted."),
+                    CloudApp::Delete { .. } => Self::Message(
+                        "Deletion accepted. `obelisk cloud app status` shows deleting until the app is removed.",
+                    ),
                     CloudApp::Unstage { .. } => Self::Unstaged(key.to_owned()),
                     CloudApp::Env {
                         command: CloudEnv::List,
