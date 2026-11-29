@@ -1,33 +1,36 @@
 //! The active deployment records the app policy digest of the last successful activation.
 //! Only activations may move it: verification and failed startups leave it untouched.
+//! These tests use the 127.3.0.0/16 loopback range alongside the Web API tests in 127.1.0.0/16
+//! and 127.2.0.0/16.
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
+use test_utils::{API_PORT, WEBHOOK_PORT, test_addr};
 
 const HOT: &str = "Dep_00000000000000000000000002";
 const QUEUED: &str = "Dep_00000000000000000000000003";
+const INTERNAL_PORT: u16 = 9082;
 
 struct Fixture {
     dir: tempfile::TempDir,
     api_url: String,
-    port: u16,
+    ip: String,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    fn new(ip: String) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("app.toml"),
             "app_name = 'activation-test'\n",
         )
         .unwrap();
-        let port = free_port();
         let fixture = Self {
             dir,
-            api_url: format!("http://127.0.0.1:{port}"),
-            port,
+            api_url: format!("http://{ip}:{API_PORT}"),
+            ip,
         };
-        fixture.server_toml("server.toml", "V1_", port);
+        fixture.server_toml("server.toml", "V1_", API_PORT);
         fixture
     }
 
@@ -41,7 +44,7 @@ impl Fixture {
             &path,
             format!(
                 r#"app_env_prefix = "{app_env_prefix}"
-api.listening_addr = "127.0.0.1:{port}"
+api.listening_addr = "{ip}:{port}"
 webui.enabled = false
 http_server.external.enabled = false
 http_server.internal.enabled = false
@@ -49,6 +52,7 @@ database.sqlite.directory = "{db}"
 wasm.cache_directory = "{wasm}"
 wasm.codegen_cache.directory = "{codegen}"
 "#,
+                ip = self.ip,
                 db = self.path("db").display(),
                 wasm = self.path("wasm").display(),
                 codegen = self.path("codegen").display(),
@@ -92,7 +96,7 @@ wasm.codegen_cache.directory = "{codegen}"
         let server = Server(self.command(&args).spawn().unwrap());
         let deadline = Instant::now() + Duration::from_secs(60);
         // The listener is bound before activation commits; only serving follows it.
-        while !responds(self.port) {
+        while !responds(&self.ip) {
             assert!(Instant::now() < deadline, "server did not start");
             std::thread::sleep(Duration::from_millis(50));
         }
@@ -166,9 +170,9 @@ impl Drop for Server {
     }
 }
 
-fn responds(port: u16) -> bool {
+fn responds(ip: &str) -> bool {
     use std::io::{Read, Write};
-    let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
+    let Ok(mut stream) = std::net::TcpStream::connect((ip, API_PORT)) else {
         return false;
     };
     stream
@@ -179,14 +183,6 @@ fn responds(port: u16) -> bool {
         .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
         .is_ok()
         && matches!(stream.read(&mut byte), Ok(1))
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn assert_success(output: &Output) {
@@ -200,7 +196,7 @@ fn assert_success(output: &Output) {
 
 #[test]
 fn active_moves_only_on_activation() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(test_addr!(3, 1));
     let server_toml = fixture.path("server.toml");
     let server = fixture.server(&server_toml, &["--empty-deployment"]);
     let (_, digest) = fixture.active();
@@ -215,7 +211,7 @@ fn active_moves_only_on_activation() {
     assert_eq!(fixture.active(), committed);
 
     // Verify under another policy never activates.
-    let other_policy = fixture.server_toml("other.toml", "V2_", fixture.port);
+    let other_policy = fixture.server_toml("other.toml", "V2_", API_PORT);
     let other_policy = other_policy.to_str().unwrap();
     assert_success(&fixture.run(&[
         "server",
@@ -231,7 +227,7 @@ fn active_moves_only_on_activation() {
     server.stop();
 
     // A startup failing after compilation, at the API bind, never activates.
-    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let occupied = std::net::TcpListener::bind((fixture.ip.as_str(), 0)).unwrap();
     let blocked = fixture.server_toml("blocked.toml", "V2_", occupied.local_addr().unwrap().port());
     let failed = fixture.run(&[
         "server",
@@ -263,7 +259,7 @@ fn active_moves_only_on_activation() {
 fn empty_deployment_under_selected_id() {
     const EMPTY: &str = "Dep_00000000000000000000000001";
     const OTHER: &str = "Dep_00000000000000000000000004";
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(test_addr!(3, 2));
     let server_toml = fixture.path("server.toml");
     let args = ["--empty-deployment", "--deployment-id", EMPTY];
     let server = fixture.server(&server_toml, &args);
@@ -302,7 +298,7 @@ fn empty_deployment_under_selected_id() {
 // Freeing space takes a running server, so a full database must not stop it from starting.
 #[test]
 fn server_starts_on_full_database() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(test_addr!(3, 3));
     let server_toml = fixture.path("server.toml");
     fixture.server(&server_toml, &["--empty-deployment"]).stop();
 
@@ -312,7 +308,7 @@ fn server_starts_on_full_database() {
         |acc, i| acc + &format!("VAR_{i} = {{ optional = true }}\n"),
     );
     std::fs::write(fixture.path("app.toml"), policy).unwrap();
-    fixture.server_toml("server.toml", "V2_", fixture.port);
+    fixture.server_toml("server.toml", "V2_", API_PORT);
     let config = std::fs::read_to_string(&server_toml).unwrap()
         + "database.sqlite.pragma = { max_page_count = '1' }\n";
     std::fs::write(&server_toml, config).unwrap();
@@ -334,7 +330,7 @@ fn server_starts_on_full_database() {
 // An ID conflict is a `409` with generic error JSON, not a package rejection.
 #[test]
 fn submit_reports_deployment_id_conflict() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(test_addr!(3, 4));
     let server_toml = fixture.path("server.toml");
     let server = fixture.server(&server_toml, &["--empty-deployment"]);
     fixture.submit(HOT);
@@ -362,13 +358,13 @@ fn submit_reports_deployment_id_conflict() {
 #[test]
 fn submit_defers_closed_http_server_to_activation() {
     const WEBHOOK: &str = "Dep_00000000000000000000000005";
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(test_addr!(3, 5));
     let server_toml = fixture.path("server.toml");
     let config = std::fs::read_to_string(&server_toml).unwrap().replace(
         "http_server.external.enabled = false",
         &format!(
-            "http_server.external.listening_addr = '127.0.0.1:{}'",
-            free_port()
+            "http_server.external.listening_addr = '{}:{WEBHOOK_PORT}'",
+            fixture.ip
         ),
     );
     std::fs::write(&server_toml, config).unwrap();
@@ -417,7 +413,7 @@ fn submit_defers_closed_http_server_to_activation() {
 
 #[test]
 fn verify_dev_resolves_internal_http_server_url() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(test_addr!(3, 6));
     let config_path = fixture.path("server.toml");
     let config = std::fs::read_to_string(&config_path).unwrap().replace(
         "http_server.internal.enabled = false",
@@ -456,16 +452,16 @@ async fn dev_controls_token_disclosure_and_internal_without_disabling_api_auth()
     rustls::crypto::ring::default_provider()
         .install_default()
         .unwrap();
+    let ip = test_addr!(3, 7);
     for (dev, internal_api_auth) in [(false, false), (true, false), (true, true)] {
-        let fixture = Fixture::new();
+        let fixture = Fixture::new(ip.clone());
         if dev {
             std::fs::write(fixture.path("app.toml"), "app_name = 'activation-test'\n[public_env]\nINTERNAL_URL = { type = 'internal', source = 'http-server-url', http_server = 'internal' }\n[secrets]\nINTERNAL_TOKEN = { type = 'internal' }\n").unwrap();
         }
-        let internal_port = free_port();
         let config_path = fixture.path("server.toml");
         let config = std::fs::read_to_string(&config_path).unwrap().replace(
             "http_server.internal.enabled = false",
-            &format!("http_server.internal.listening_addr = '127.0.0.1:{internal_port}'\nhttp_server.internal.api_auth = {internal_api_auth}"),
+            &format!("http_server.internal.listening_addr = '{ip}:{INTERNAL_PORT}'\nhttp_server.internal.api_auth = {internal_api_auth}"),
         );
         std::fs::write(config_path, config).unwrap();
         let stderr_path = fixture.path("stderr.log");
@@ -480,7 +476,7 @@ async fn dev_controls_token_disclosure_and_internal_without_disabling_api_auth()
             .spawn()
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(60);
-        while std::net::TcpStream::connect(("127.0.0.1", fixture.port)).is_err() {
+        while std::net::TcpStream::connect((ip.as_str(), API_PORT)).is_err() {
             assert!(
                 child.try_wait().unwrap().is_none(),
                 "server exited: {}",
@@ -536,7 +532,7 @@ async fn dev_controls_token_disclosure_and_internal_without_disabling_api_auth()
         }
         if dev {
             let response = client
-                .get(format!("http://127.0.0.1:{internal_port}/"))
+                .get(format!("http://{ip}:{INTERNAL_PORT}/"))
                 .send()
                 .await
                 .unwrap();
@@ -549,12 +545,12 @@ async fn dev_controls_token_disclosure_and_internal_without_disabling_api_auth()
                 }
             );
         } else {
-            assert!(std::net::TcpStream::connect(("127.0.0.1", internal_port)).is_err());
+            assert!(std::net::TcpStream::connect((ip.as_str(), INTERNAL_PORT)).is_err());
             assert!(stderr.contains("use `--dev`"), "{stderr}");
         }
         server.stop();
     }
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(ip);
     let output = fixture.run(&["server", "run", "--no-auth"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument '--no-auth'"));

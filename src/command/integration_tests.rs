@@ -99,7 +99,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use test_utils::sanitize_json;
+use test_utils::{API_PORT, WEBHOOK_PORT, sanitize_json, test_addr};
 use tokio::{sync::watch, task::JoinHandle};
 use tracing::{debug, info, instrument};
 
@@ -179,11 +179,6 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
     }
 }
 
-/// Fixed ports used by all integration tests.
-/// Each test uses a unique IP address in 127.1.0.0/16, so ports don't conflict.
-const API_PORT: u16 = 9080;
-const WEBHOOK_PORT: u16 = 9081;
-
 #[derive(Clone, Copy, Debug)]
 enum WorkflowJsTestRuntime {
     BoaWasm,
@@ -205,24 +200,6 @@ impl WorkflowJsTestRuntime {
         }
     }
 }
-
-/// Generate a unique loopback address for a test.
-///
-/// Uses `127.1.{id/256}.{id%256}` to derive the address from the ID.
-/// The macro also generates a static symbol that will cause a linker error
-/// if two tests use the same ID.
-macro_rules! test_addr {
-    ($id:literal) => {{
-        paste::paste! {
-            #[used]
-            #[unsafe(no_mangle)]
-            #[allow(non_upper_case_globals)]
-            static [<__obelisk_it_addr_ $id>]: () = ();
-        }
-        format!("127.1.{}.{}", ($id as u16) / 256, ($id as u16) % 256)
-    }};
-}
-pub(crate) use test_addr;
 
 #[derive(Clone, Copy, Debug)]
 enum JsRuntime {

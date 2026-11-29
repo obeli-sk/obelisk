@@ -24,6 +24,30 @@ pub mod arbitrary;
 pub mod manual_sleep;
 pub mod sim_clock;
 
+// Fixed ports shared by tests that each bind to their own loopback address.
+pub const API_PORT: u16 = 9080;
+pub const WEBHOOK_PORT: u16 = 9081;
+
+/// Assign a loopback address in `127.1.0.0/16` by default, or in the given subnet.
+///
+/// Each address exports a symbol that rejects reuse within a test binary. Test
+/// binaries that run in parallel should use different subnets.
+#[macro_export]
+macro_rules! test_addr {
+    ($id:literal) => {
+        $crate::test_addr!(1, $id)
+    };
+    ($subnet:literal, $id:literal) => {{
+        #[used]
+        #[unsafe(export_name = concat!("__obelisk_it_addr_", $subnet, "_", $id))]
+        static ADDRESS: () = ();
+
+        let subnet: u8 = $subnet;
+        let id: u16 = $id;
+        format!("127.{subnet}.{}.{}", id / 256, id % 256)
+    }};
+}
+
 static INIT: std::sync::Once = std::sync::Once::new();
 
 struct MessageFirstFormatter;
