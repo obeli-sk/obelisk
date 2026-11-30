@@ -3971,6 +3971,107 @@ async fn replay_nondeterminism_reason_survives_webapi() {
 }
 
 #[tokio::test]
+async fn repair_checks_return_type_and_version_webapi() {
+    use concepts::SupportedFunctionReturnValue;
+    use rest_types::replay::CapturedWriteSer;
+    use val_json::{type_wrapper::TypeWrapper, wast_val::WastVal, wast_val::WastValWithType};
+
+    let server = TestServer::start(test_addr!(132)).await;
+    let execution_id = server.generate_execution_id().await;
+    let submit = server
+        .submit_paused_webapi(
+            &execution_id,
+            "testing:integration/workflow-add-via-activity.add-via-activity",
+            vec![json!(3), json!(4)],
+        )
+        .await;
+    assert_eq!(submit.status().as_u16(), 201);
+    // Advance until the child activity is submitted.
+    let mut replay: Value = server.replay(&execution_id).await.json().await.unwrap();
+    let advance = server
+        .client
+        .put(format!(
+            "{}/v1/executions/{execution_id}/advance",
+            server.base_url
+        ))
+        .json(&json!({
+            "captured_writes": replay["captured_writes"].take(),
+            "persist_backtrace": false,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(advance.status().as_u16(), 200);
+    let (child_id, next_version): (String, u32) = {
+        let connection = rusqlite::Connection::open(&server.sqlite_file).unwrap();
+        let next_version = connection
+            .query_row(
+                "SELECT MAX(version) + 1 FROM t_execution_log WHERE execution_id = ?1",
+                [&execution_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let child_id = connection
+            .query_row(
+                "SELECT json_extract(json_value, '$.history_event.event.request.child_execution_id') \
+                FROM t_execution_log WHERE execution_id = ?1 AND history_event_type = 'join_set_request'",
+                [&execution_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        (child_id, next_version)
+    };
+    let seven = SupportedFunctionReturnValue::Ok(Some(WastValWithType {
+        r#type: TypeWrapper::U32,
+        value: WastVal::U32(7),
+    }));
+    let repair = |version: u32, retval: &SupportedFunctionReturnValue| {
+        let write = CapturedWriteSer::AppendFinished {
+            execution_id: execution_id.clone(),
+            version,
+            retval: retval.clone(),
+            parent_execution_id: None,
+            parent_join_set_id: None,
+        };
+        let request = server
+            .client
+            .put(format!(
+                "{}/v1/executions/{execution_id}/repair",
+                server.base_url
+            ))
+            .json(&json!({ "captured_writes": [write] }));
+        async move {
+            let response = request.send().await.unwrap();
+            let status = response.status().as_u16();
+            (status, response.text().await.unwrap())
+        }
+    };
+
+    // The workflow's own `JoinNext` awaits the child once it responds; the
+    // unawaited case is covered by `wasm-workers` repair tests.
+    while server.get_status(&child_id).await["pending_state"]["status"] != "finished" {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (status, body) = repair(next_version, &concepts::SUPPORTED_RETURN_VALUE_OK_EMPTY).await;
+    assert_eq!(
+        (status, body.contains("return type")),
+        (422, true),
+        "{body}"
+    );
+    let (status, body) = repair(next_version - 1, &seven).await;
+    assert_eq!(status, 409, "{body}");
+    let (status, body) = repair(next_version, &seven).await;
+    assert_eq!(status, 204, "{body}");
+    let (status, body) = repair(next_version + 1, &seven).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(
+        server.get_status(&execution_id).await["pending_state"]["status"],
+        "finished"
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
 async fn replay_and_advance_paused_js_workflow_until_finished_webapi() {
     let server = TestServer::start(test_addr!(65)).await;
     let stepped = server

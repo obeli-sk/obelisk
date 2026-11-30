@@ -2216,6 +2216,54 @@
         }
       }
     },
+    "/v1/executions/{execution_id}/repair": {
+      "put": {
+        "tags": [
+          "executions"
+        ],
+        "summary": "Apply operator-supplied writes to a workflow without replaying it.",
+        "description": "Writes use the same shape as advance and are validated before any is applied: they\nmust target this execution (or stub its children), start at its next version, carry\nonly history events, and create exactly the children and schedules their events\nrequest. Components are resolved from the active deployment, timestamps and\nbacktraces are ignored. Stub responses and `append_finished` must match the\nfunction's return type, and `append_finished` requires every child and delay to be\nawaited.",
+        "operationId": "execution_repair",
+        "parameters": [
+          {
+            "name": "execution_id",
+            "in": "path",
+            "description": "Workflow execution ID to repair",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RepairRequestSer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Writes committed"
+          },
+          "400": {
+            "description": "No writes"
+          },
+          "404": {
+            "description": "Execution or workflow not found"
+          },
+          "409": {
+            "description": "Version mismatch, execution finished or cancelling, or unawaited join set members"
+          },
+          "422": {
+            "description": "Invalid write or return value type mismatch"
+          }
+        }
+      }
+    },
     "/v1/executions/{execution_id}/replay": {
       "put": {
         "tags": [
@@ -4826,6 +4874,21 @@
             "format": "int32",
             "description": "Number of newly persisted backtraces (already-persisted ones are skipped).",
             "minimum": 0
+          }
+        }
+      },
+      "RepairRequestSer": {
+        "type": "object",
+        "required": [
+          "captured_writes"
+        ],
+        "properties": {
+          "captured_writes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CapturedWriteSer"
+            },
+            "description": "Writes to apply, in the shape returned by replay and accepted by advance."
           }
         }
       },

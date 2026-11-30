@@ -14,6 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(cloud)* `cloud status` shows the account's plan, a hold stopping its apps, this month's
   allowances and the apps' states. `cloud events` lists recent account events, such as allowance
   warnings and holds, newest first.
+- *(server)* `PUT /v1/executions/{execution-id}/repair` applies writes to a workflow whose history
+  no longer matches its code, without replaying it. Writes use the `captured_writes` shape of
+  `advance`, so a repair can append history events, create children and schedules, respond to
+  delays and stubs, and finish the execution. All writes are validated before any is applied.
+  Components come from the active deployment. Return values must match the function's return
+  type, and finishing requires every child execution and delay to be awaited; otherwise the
+  request fails with 422 or 409. A repaired child execution responds to its parent.
 
 ### Changed
 

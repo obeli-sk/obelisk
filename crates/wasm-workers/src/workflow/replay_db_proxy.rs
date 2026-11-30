@@ -33,6 +33,17 @@ pub(crate) struct InternalCapturedWrite {
     pub(crate) logs: Vec<LogInfoAppendRow>,
 }
 
+impl InternalCapturedWrite {
+    /// A write with no join set cancellations and no logs.
+    pub(crate) fn new(write: CapturedDbWrite) -> Self {
+        Self {
+            write,
+            cancellations: None,
+            logs: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 impl InternalCapturedWrite {
     pub(crate) fn new_for_test(write: CapturedDbWrite, logs: Vec<LogInfoAppendRow>) -> Self {

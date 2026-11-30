@@ -9,6 +9,7 @@ use crate::workflow::caching_db_connection::{
     CachingBuffer, CachingDbConnection, WorkflowDbConnection,
 };
 use crate::workflow::deadline_tracker::InterruptKind;
+pub use crate::workflow::repair::RepairError;
 pub use crate::workflow::replay_advance::{
     AdvanceError, MeasuredReplayResponse, ReplayAdvanceable, ReplayError, ReplayMeasurements,
     ReplayResponse,
@@ -1516,6 +1517,34 @@ impl WorkflowWorker {
                 measurements,
             })
         }
+    }
+
+    /// Apply operator-supplied writes, see [`crate::workflow::repair`].
+    #[instrument(skip_all, fields(%execution_id, component_id = %self.config.component_id))]
+    pub async fn repair(
+        &self,
+        execution_id: ExecutionId,
+        writes: Vec<CapturedDbWrite>,
+    ) -> Result<(), RepairError> {
+        self.repair_with_exports(&self.exported_functions_noext, execution_id, writes)
+            .await
+    }
+
+    pub(crate) async fn repair_with_exports(
+        &self,
+        exports: &[FunctionMetadata],
+        execution_id: ExecutionId,
+        writes: Vec<CapturedDbWrite>,
+    ) -> Result<(), RepairError> {
+        let env = crate::workflow::repair::RepairEnv {
+            db_pool: self.db_pool.as_ref(),
+            cancel_registry: &self.cancel_registry,
+            fn_registry: self.fn_registry.as_ref(),
+            exports,
+            deployment_id: self.deployment_id,
+            now: self.clock_fn.now(),
+        };
+        crate::workflow::repair::repair(env, execution_id, writes).await
     }
 
     /// Advance a paused workflow by one interrupt boundary.
