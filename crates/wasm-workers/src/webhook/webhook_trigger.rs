@@ -45,6 +45,7 @@ use std::{fmt::Debug, sync::Arc};
 use tokio::net::TcpListener;
 use tokio::select;
 use tokio::sync::{mpsc, watch};
+use tokio_util::task::TaskTracker;
 use tracing::{
     Instrument, Span, debug, debug_span, error, info, info_span, instrument, trace, warn,
 };
@@ -636,6 +637,7 @@ pub async fn server(
     mut server_termination_watcher: watch::Receiver<()>,
     http_activity: utils::http_activity::HttpActivity,
     server_auth: Option<Arc<dyn WebhookRequestAuth>>,
+    webhook_tasks: TaskTracker,
 ) -> Result<(), WebhookServerError> {
     loop {
         let (stream, _) = select! {
@@ -668,6 +670,7 @@ pub async fn server(
                 let log_forwarder_sender = log_forwarder_sender.clone();
                 let http_activity = http_activity.clone();
                 let server_auth = server_auth.clone();
+                let webhook_tasks = webhook_tasks.clone();
                 async move {
                     let (connection_drop_sender, connection_drop_watcher) = watch::channel(());
                     let deployment_id = state.deployment_id;
@@ -698,6 +701,7 @@ pub async fn server(
                                         max_stream_duration: state.max_stream_duration,
                                         persist_on_outbound_http: state.persist_on_outbound_http,
                                         server_auth: server_auth.clone(),
+                                        webhook_tasks: webhook_tasks.clone(),
                                     };
                                     let cell = webhooks_wasm_cell.clone();
                                     async move {
@@ -2487,6 +2491,7 @@ struct RequestHandler {
     max_stream_duration: Duration,
     persist_on_outbound_http: bool,
     server_auth: Option<Arc<dyn WebhookRequestAuth>>,
+    webhook_tasks: TaskTracker,
 }
 
 /// Response body whose drop (after the last frame or on client disconnect) is
@@ -2634,6 +2639,7 @@ impl RequestHandler {
         mut stream_expired: watch::Receiver<()>,
     ) -> Result<hyper::Response<HyperOutgoingBody>, HandleRequestError> {
         req.headers_mut().remove(OIDC_CLAIMS_HEADER);
+        let webhook_tasks = self.webhook_tasks.clone();
         // Server-wide authentication runs before routing so unauthenticated callers cannot probe routes.
         if let Some(auth) = &self.server_auth
             && let Some(response) = authenticate_request(auth.as_ref(), &mut req).await
@@ -2708,6 +2714,7 @@ impl RequestHandler {
                         .expect("V8 JS webhooks are linked with native imports"),
                     v8_admission.expect("admitted above for a native V8 endpoint"),
                     found_instance.v8_executor.clone(),
+                    webhook_tasks,
                     request_deadline,
                     stream_expired,
                 )
@@ -2737,7 +2744,9 @@ impl RequestHandler {
                         .map_err(|err| HandleRequestError::InstantiationError(err.into()))?;
                     let task = utils::spawn::spawn_named("webhook_request", {
                         let assigned_fuel = found_instance.config.fuel;
-                        async move {
+                        let mut server_termination =
+                            store.data().server_termination_watcher.clone();
+                        webhook_tasks.track_future(async move {
                             let _wasm_guard = wasm_guard;
                             let clock_fn = store.data().clock_fn.clone_box();
                             let forward = async move {
@@ -2760,6 +2769,7 @@ impl RequestHandler {
                                     tokio::select! {
                                         result = call => result,
                                         Ok(()) = stream_expired.changed() => Ok(()),
+                                        _ = server_termination.changed() => Err(wasmtime::format_err!("server shutdown requested")),
                                     }
                                 },
                                 forward,
@@ -2771,7 +2781,7 @@ impl RequestHandler {
                             let ctx = store.into_data();
                             ctx.close(result, assigned_fuel, http_response).await
                         }
-                        .instrument(request_span)
+                        .instrument(request_span))
                     });
                     match receiver.await {
                         Ok(Ok(resp)) => Ok(resp),
@@ -2802,7 +2812,9 @@ impl RequestHandler {
                     // body after the headers are returned.
                     let task = utils::spawn::spawn_named("webhook_request", {
                         let assigned_fuel = found_instance.config.fuel;
-                        async move {
+                        let mut server_termination =
+                            store.data().server_termination_watcher.clone();
+                        webhook_tasks.track_future(async move {
                             let _wasm_guard = wasm_guard;
                             let clock_fn = store.data().clock_fn.clone_box();
                             let mut http_response = None;
@@ -2843,6 +2855,7 @@ impl RequestHandler {
                             let result = tokio::select! {
                                 result = run => result.flatten(),
                                 Ok(()) = stream_expired.changed() => Ok(()),
+                                _ = server_termination.changed() => Err(wasmtime::format_err!("server shutdown requested")),
                             }
                             .inspect_err(|err| {
                                 debug!("Webhook instance finished with error: {err:?}");
@@ -2850,7 +2863,7 @@ impl RequestHandler {
                             let ctx = store.into_data();
                             ctx.close(result, assigned_fuel, http_response).await
                         }
-                        .instrument(request_span)
+                        .instrument(request_span))
                     });
                     if let Ok(resp) = receiver.await {
                         return Ok(resp);
@@ -2878,6 +2891,7 @@ async fn handle_native_v8_request(
     imports: Arc<NativeV8Imports>,
     admission: crate::v8_executor::V8Admission,
     v8_executor: crate::v8_executor::V8Executor,
+    webhook_tasks: TaskTracker,
     request_deadline: tokio::time::Instant,
     mut stream_expired: watch::Receiver<()>,
 ) -> Result<hyper::Response<HyperOutgoingBody>, HandleRequestError> {
@@ -2958,150 +2972,161 @@ async fn handle_native_v8_request(
             })
             .await
     });
-    struct TerminateOnDrop(Option<deno_core::v8::IsolateHandle>);
-    impl Drop for TerminateOnDrop {
-        fn drop(&mut self) {
-            if let Some(isolate) = &self.0 {
-                isolate.terminate_execution();
-            }
-        }
-    }
-    let mut termination_guard = TerminateOnDrop(isolate_rx.await.ok());
-    enum End<T> {
-        Complete(T),
-        Streaming(hyper::Response<HyperOutgoingBody>),
-        Interrupted,
-        Timeout,
-    }
-    let end = tokio::select! {
-        // Before `task`: a short streamed response may finish together with the isolate.
-        biased;
-        Ok(response) = &mut stream_rx => End::Streaming(response),
-        result = &mut task => End::Complete(result),
-        _ = connection_drop_watcher.changed() => End::Interrupted,
-        _ = server_termination_watcher.changed() => End::Interrupted,
-        () = tokio::time::sleep_until(request_deadline) => End::Timeout,
-    };
-    let (result, ctx) = match end {
-        End::Streaming(response) => {
-            // The isolate keeps writing the body; finish the execution once it is done.
-            let fuel = config.fuel;
-            let http_response = ResponseTrace {
-                finished_at: clock_fn.now(),
-                status: Ok(response.status().as_u16()),
-            };
-            tokio::spawn(
-                async move {
-                    enum StreamEnd<T> {
-                        Complete(T),
-                        ClientGone,
-                        Shutdown,
-                    }
-                    let end = tokio::select! {
-                        result = &mut task => StreamEnd::Complete(result),
-                        Ok(()) = stream_expired.changed() => StreamEnd::ClientGone,
-                        _ = connection_drop_watcher.changed() => StreamEnd::ClientGone,
-                        _ = server_termination_watcher.changed() => StreamEnd::Shutdown,
-                    };
-                    let (result, close_result) = match end {
-                        StreamEnd::Complete(result) => {
-                            let result =
-                                result.expect("native V8 webhook supervisor task panicked");
-                            let close_result = result
-                                .as_ref()
-                                .ok()
-                                .map(|(result, _)| native_close_result(result));
-                            (result, close_result)
-                        }
-                        StreamEnd::ClientGone | StreamEnd::Shutdown => {
-                            if let Some(isolate) = &termination_guard.0 {
-                                isolate.terminate_execution();
-                            }
-                            let close_result = if matches!(end, StreamEnd::Shutdown) {
-                                Err(wasmtime::Error::msg("server shutdown requested"))
-                            } else {
-                                Ok(())
-                            };
-                            let result = task
-                                .await
-                                .expect("native V8 webhook supervisor task panicked");
-                            (result, Some(close_result))
-                        }
-                    };
-                    termination_guard.0.take();
-                    match result {
-                        Ok((_, ctx)) => {
-                            let close_result = close_result.expect("set when the task succeeded");
-                            if let Err(err) =
-                                ctx.close(close_result, fuel, Some(http_response)).await
-                            {
-                                warn!("Cannot finish the streamed webhook execution: {err:?}");
-                            }
-                        }
-                        Err(err) => warn!("Streamed webhook execution failed: {err:?}"),
-                    }
+    // Outlives a dropped request future (client disconnect, request timeout) to always close the execution.
+    let tracker = webhook_tasks.clone();
+    let supervisor = async move {
+        struct TerminateOnDrop(Option<deno_core::v8::IsolateHandle>);
+        impl Drop for TerminateOnDrop {
+            fn drop(&mut self) {
+                if let Some(isolate) = &self.0 {
+                    isolate.terminate_execution();
                 }
-                .instrument(Span::current()),
-            );
-            return Ok(response);
-        }
-        End::Complete(result) => result
-            .expect("native V8 webhook supervisor task panicked")
-            .map_err(|err| HandleRequestError::ExecutionError(Box::new(err)))?,
-        End::Interrupted => {
-            if let Some(isolate) = &termination_guard.0 {
-                isolate.terminate_execution();
             }
-            task.await
+        }
+        let mut termination_guard = TerminateOnDrop(isolate_rx.await.ok());
+        enum End<T> {
+            Complete(T),
+            Streaming(hyper::Response<HyperOutgoingBody>),
+            Interrupted,
+            Timeout,
+        }
+        let end = tokio::select! {
+            // Before `task`: a short streamed response may finish together with the isolate.
+            biased;
+            Ok(response) = &mut stream_rx => End::Streaming(response),
+            result = &mut task => End::Complete(result),
+            _ = connection_drop_watcher.changed() => End::Interrupted,
+            _ = server_termination_watcher.changed() => End::Interrupted,
+            () = tokio::time::sleep_until(request_deadline) => End::Timeout,
+        };
+        let (result, ctx) = match end {
+            End::Streaming(response) => {
+                // The isolate keeps writing the body; finish the execution once it is done.
+                let fuel = config.fuel;
+                let http_response = ResponseTrace {
+                    finished_at: clock_fn.now(),
+                    status: Ok(response.status().as_u16()),
+                };
+                tracker.spawn(
+                    async move {
+                        enum StreamEnd<T> {
+                            Complete(T),
+                            ClientGone,
+                            Shutdown,
+                        }
+                        let end = tokio::select! {
+                            result = &mut task => StreamEnd::Complete(result),
+                            Ok(()) = stream_expired.changed() => StreamEnd::ClientGone,
+                            _ = connection_drop_watcher.changed() => StreamEnd::ClientGone,
+                            _ = server_termination_watcher.changed() => StreamEnd::Shutdown,
+                        };
+                        let (result, close_result) = match end {
+                            StreamEnd::Complete(result) => {
+                                let result =
+                                    result.expect("native V8 webhook supervisor task panicked");
+                                let close_result = result
+                                    .as_ref()
+                                    .ok()
+                                    .map(|(result, _)| native_close_result(result));
+                                (result, close_result)
+                            }
+                            StreamEnd::ClientGone | StreamEnd::Shutdown => {
+                                if let Some(isolate) = &termination_guard.0 {
+                                    isolate.terminate_execution();
+                                }
+                                let close_result = if matches!(end, StreamEnd::Shutdown) {
+                                    Err(wasmtime::Error::msg("server shutdown requested"))
+                                } else {
+                                    Ok(())
+                                };
+                                let result = task
+                                    .await
+                                    .expect("native V8 webhook supervisor task panicked");
+                                (result, Some(close_result))
+                            }
+                        };
+                        termination_guard.0.take();
+                        match result {
+                            Ok((_, ctx)) => {
+                                let close_result =
+                                    close_result.expect("set when the task succeeded");
+                                if let Err(err) =
+                                    ctx.close(close_result, fuel, Some(http_response)).await
+                                {
+                                    warn!("Cannot finish the streamed webhook execution: {err:?}");
+                                }
+                            }
+                            Err(err) => warn!("Streamed webhook execution failed: {err:?}"),
+                        }
+                    }
+                    .instrument(Span::current()),
+                );
+                return Ok(response);
+            }
+            End::Complete(result) => result
                 .expect("native V8 webhook supervisor task panicked")
-                .map_err(|err| HandleRequestError::ExecutionError(Box::new(err)))?
-        }
-        End::Timeout => {
-            if let Some(isolate) = &termination_guard.0 {
-                isolate.terminate_execution();
+                .map_err(|err| HandleRequestError::ExecutionError(Box::new(err)))?,
+            End::Interrupted => {
+                if let Some(isolate) = &termination_guard.0 {
+                    isolate.terminate_execution();
+                }
+                task.await
+                    .expect("native V8 webhook supervisor task panicked")
+                    .map_err(|err| HandleRequestError::ExecutionError(Box::new(err)))?
             }
-            let (_, ctx) = task
+            End::Timeout => {
+                if let Some(isolate) = &termination_guard.0 {
+                    isolate.terminate_execution();
+                }
+                let (_, ctx) = task
+                    .await
+                    .expect("native V8 webhook supervisor task panicked")
+                    .map_err(|err| HandleRequestError::ExecutionError(Box::new(err)))?;
+                ctx.close(
+                    Err(wasmtime::Error::msg("webhook request deadline reached")),
+                    config.fuel,
+                    None,
+                )
                 .await
-                .expect("native V8 webhook supervisor task panicked")
-                .map_err(|err| HandleRequestError::ExecutionError(Box::new(err)))?;
-            ctx.close(
-                Err(wasmtime::Error::msg("webhook request deadline reached")),
-                config.fuel,
-                None,
-            )
+                .map_err(|_| HandleRequestError::Timeout)?;
+                return Err(HandleRequestError::Timeout);
+            }
+        };
+        termination_guard.0 = None;
+        let http_response = match &result {
+            Ok(Some(response)) => Some(ResponseTrace {
+                finished_at: clock_fn.now(),
+                status: Ok(response.status),
+            }),
+            _ => None,
+        };
+        ctx.close(native_close_result(&result), config.fuel, http_response)
             .await
-            .map_err(|_| HandleRequestError::Timeout)?;
-            return Err(HandleRequestError::Timeout);
+            .map_err(|err| match &result {
+                Err(NativeWebhookFailure::Timeout) => HandleRequestError::Timeout,
+                _ => HandleRequestError::ExecutionError(err.into()),
+            })?;
+        match result {
+            Ok(Some(response)) => into_hyper_response(response)
+                .map_err(|err| HandleRequestError::ResponseCreationError(err.into())),
+            Ok(None) => Err(HandleRequestError::ResponseCreationError(
+                "streamed response was not delivered".into(),
+            )),
+            Err(NativeWebhookFailure::CannotInstantiate(reason)) => Err(
+                HandleRequestError::InstantiationError(std::io::Error::other(reason).into()),
+            ),
+            Err(NativeWebhookFailure::Execution(reason)) => Err(
+                HandleRequestError::ExecutionError(std::io::Error::other(reason).into()),
+            ),
+            Err(NativeWebhookFailure::Timeout) => Err(HandleRequestError::Timeout),
         }
     };
-    termination_guard.0 = None;
-    let http_response = match &result {
-        Ok(Some(response)) => Some(ResponseTrace {
-            finished_at: clock_fn.now(),
-            status: Ok(response.status),
-        }),
-        _ => None,
-    };
-    ctx.close(native_close_result(&result), config.fuel, http_response)
-        .await
-        .map_err(|err| match &result {
-            Err(NativeWebhookFailure::Timeout) => HandleRequestError::Timeout,
-            _ => HandleRequestError::ExecutionError(err.into()),
-        })?;
-    match result {
-        Ok(Some(response)) => into_hyper_response(response)
-            .map_err(|err| HandleRequestError::ResponseCreationError(err.into())),
-        Ok(None) => Err(HandleRequestError::ResponseCreationError(
-            "streamed response was not delivered".into(),
-        )),
-        Err(NativeWebhookFailure::CannotInstantiate(reason)) => Err(
-            HandleRequestError::InstantiationError(std::io::Error::other(reason).into()),
-        ),
-        Err(NativeWebhookFailure::Execution(reason)) => Err(HandleRequestError::ExecutionError(
-            std::io::Error::other(reason).into(),
-        )),
-        Err(NativeWebhookFailure::Timeout) => Err(HandleRequestError::Timeout),
-    }
+    utils::spawn::spawn_named(
+        "webhook_v8_supervisor",
+        webhook_tasks.track_future(supervisor.instrument(Span::current())),
+    )
+    .await
+    .expect("native V8 webhook supervisor panicked")
 }
 /// Runs a `WASIp2` guest while `forward` relays its response head to the client.
 /// The head is set synchronously by the guest, so it is either relayed or missing once the guest returns.
@@ -3358,6 +3383,7 @@ pub(crate) mod tests {
             server_termination_watcher,
             utils::http_activity::HttpActivity::default(),
             None,
+            tokio_util::task::TaskTracker::new(),
         ));
 
         let mut stream = TcpStream::connect(server_addr).await.unwrap();
@@ -3563,6 +3589,7 @@ pub(crate) mod tests {
                     server_termination_watcher,
                     utils::http_activity::HttpActivity::default(),
                     None,
+                    tokio_util::task::TaskTracker::new(),
                 ));
                 SetUpFiboWebhook {
                     set,
@@ -4090,6 +4117,7 @@ pub(crate) mod tests {
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
                 None,
+                tokio_util::task::TaskTracker::new(),
             ));
 
             // Send request to webhook with mock server port as route param
@@ -4285,6 +4313,7 @@ pub(crate) mod tests {
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
                 None,
+                tokio_util::task::TaskTracker::new(),
             ));
 
             // Send request to webhook
@@ -4475,6 +4504,7 @@ pub(crate) mod tests {
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
                 None,
+                tokio_util::task::TaskTracker::new(),
             ));
             (
                 set,
@@ -4819,6 +4849,7 @@ pub(crate) mod tests {
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
                 None,
+                tokio_util::task::TaskTracker::new(),
             ));
             (
                 set,
@@ -5499,6 +5530,83 @@ pub(crate) mod tests {
                 concepts::SupportedFunctionReturnValue::Ok(_)
             );
             drop(conn);
+            guard.server_termination_sender.send(()).unwrap();
+            server.join_next().await.unwrap().unwrap().unwrap();
+            drop(db_pool);
+            drop(db_guard);
+            db_close.close().await;
+        }
+
+        /// hyper drops the request future when the client leaves before the response head.
+        #[tokio::test]
+        async fn webhook_js_v8_client_disconnect_before_response_finishes_execution() {
+            use concepts::storage::DbPoolCloseable as _;
+            use tokio::io::AsyncReadExt as _;
+
+            test_utils::set_up();
+            let upstream = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .await
+                .unwrap();
+            let upstream_addr = upstream.local_addr().unwrap();
+            let source = format!(
+                r"
+                import {{ executionIdCurrent }} from 'obelisk:webhook@1.0.0';
+                export default async function handle() {{
+                    console.info('waiting');
+                    await fetch('http://{upstream_addr}/' + executionIdCurrent());
+                    return new Response('unreachable');
+                }}
+            "
+            );
+            let (mut server, addr, guard, db_pool, db_guard, db_close) =
+                start_js_webhook_server_with_http_and_db(
+                    &source,
+                    &format!("http://{upstream_addr}"),
+                    None,
+                    WebhookJsRuntime::V8,
+                    Some(concepts::storage::LogLevel::Info),
+                    None,
+                    false,
+                )
+                .await;
+            let request = tokio::spawn(reqwest::get(format!("http://{addr}/")));
+            // The handler is now blocked on the upstream, which never responds.
+            let (mut upstream_conn, _) = upstream.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let mut buf = [0; 1024];
+                let n = upstream_conn.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0);
+                head.extend_from_slice(&buf[..n]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let execution_id: concepts::ExecutionId = head
+                .strip_prefix("GET /")
+                .and_then(|rest| rest.split_once(' '))
+                .map(|(id, _)| id)
+                .unwrap()
+                .parse()
+                .unwrap();
+            request.abort();
+            let conn = db_pool.connection().await.unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    if conn
+                        .get(&execution_id)
+                        .await
+                        .ok()
+                        .and_then(|log| log.as_finished_result())
+                        .is_some()
+                    {
+                        return;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("execution must finish after the client disconnects");
+            drop(conn);
+            drop(upstream_conn);
             guard.server_termination_sender.send(()).unwrap();
             server.join_next().await.unwrap().unwrap().unwrap();
             drop(db_pool);
@@ -6271,6 +6379,7 @@ pub(crate) mod tests {
                     server_termination_watcher,
                     utils::http_activity::HttpActivity::default(),
                     None,
+                    tokio_util::task::TaskTracker::new(),
                 ));
 
                 Self {

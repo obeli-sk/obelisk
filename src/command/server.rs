@@ -4819,6 +4819,7 @@ async fn spawn_tasks_and_threads(
         .iter()
         .map(|(http_server, _)| http_server);
 
+    let webhook_tasks = tokio_util::task::TaskTracker::new();
     let http_servers_handles: Vec<AbortOnDropHandle> = start_http_servers(
         http_servers,
         &webhook_registry,
@@ -4829,6 +4830,7 @@ async fn spawn_tasks_and_threads(
         &log_forwarder_sender,
         &server_verified.http_activity,
         api_auth,
+        &webhook_tasks,
     )
     .await?;
     let deployment_ctx: DeploymentContextHandle =
@@ -4878,6 +4880,7 @@ async fn spawn_tasks_and_threads(
         cancellation_driver,
         maintenance_gc,
         http_servers_handles,
+        webhook_tasks,
         epoch_ticker,
         v8_interrupt_ticker,
         log_db_forarder,
@@ -4901,6 +4904,7 @@ struct ServerInit {
     cancellation_driver: AbortOnDropHandle,
     maintenance_gc: Option<AbortOnDropHandle>,
     http_servers_handles: Vec<AbortOnDropHandle>,
+    webhook_tasks: tokio_util::task::TaskTracker,
     epoch_ticker: EpochTicker,
     v8_interrupt_ticker: V8InterruptTicker,
     log_db_forarder: AbortOnDropHandle,
@@ -4924,6 +4928,7 @@ impl ServerInit {
             cancellation_driver,
             maintenance_gc,
             http_servers_handles,
+            webhook_tasks,
             epoch_ticker,
             v8_interrupt_ticker,
             log_db_forarder,
@@ -4978,6 +4983,21 @@ impl ServerInit {
             .v8_executor
             .drain(wasm_workers::v8_executor::SHUTDOWN_GRACE)
             .await;
+        // Webhook tasks observe the termination signal and append their `Finished` events.
+        debug!("Shutdown: waiting for webhook executions to finish");
+        webhook_tasks.close();
+        if tokio::time::timeout(
+            wasm_workers::v8_executor::SHUTDOWN_GRACE,
+            webhook_tasks.wait(),
+        )
+        .await
+        .is_err()
+        {
+            warn!(
+                "Shutdown: {} webhook executions did not finish in time",
+                webhook_tasks.len()
+            );
+        }
         // Explicit drop to avoid the pattern match footgun.
         // Close everything that is a dependency of executors or workers.
         debug!("Shutdown: stopping runtime services");
@@ -5062,6 +5082,7 @@ async fn start_http_servers(
     log_forwarder_sender: &mpsc::Sender<LogInfoAppendRow>,
     http_activity: &utils::http_activity::HttpActivity,
     api_auth: Option<&Arc<crate::server::auth::ApiAuth>>,
+    webhook_tasks: &tokio_util::task::TaskTracker,
 ) -> Result<Vec<AbortOnDropHandle>, anyhow::Error> {
     let mut abort_handles = Vec::new();
     let engine = &engines.webhook_engine;
@@ -5104,6 +5125,7 @@ async fn start_http_servers(
                     termination_watcher.clone(),
                     http_activity.clone(),
                     server_auth.map(|auth| auth as Arc<dyn webhook_trigger::WebhookRequestAuth>),
+                    webhook_tasks.clone(),
                 ),
             )
             .abort_handle(),
