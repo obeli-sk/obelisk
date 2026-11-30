@@ -225,6 +225,10 @@ the final result; `submit --follow-logs` includes log records between them.
 final result. Finite queries retain their JSON objects or arrays; execution logs
 use NDJSON with or without `--follow`.
 
+`--json` output is not covered by compatibility guarantees before 1.0. Shapes may
+change between releases. `obelisk cloud --json` prints control-plane responses as
+received, so they may change independently of the CLI version.
+
 Manage apps through the Obelisk cloud control plane using `obelisk cloud`.
 
 ```sh
