@@ -6,14 +6,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0-rc.21](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.20...v0.43.0-rc.21)
+
+This release candidate can repair a workflow whose history no longer matches its code, filters
+executions left behind by a redeploy, and guarantees that webhook executions finish even after a
+client disconnect or a server crash. Integrations receive the calling execution's ID, `cloud
+status` and `cloud events` report on the account, and `cloud app new` only creates a bare app.
+
 ### Added
 
 - *(server)* `[integrations] origins` in `server.toml` lists platform origins that receive the
   calling activity's or webhook's execution ID in the `Obelisk-Int-Execution-Id` request header.
-  Origins match on scheme, host and port.
+  Origins match on scheme, host and port. [#1415](https://github.com/obeli-sk/obelisk/pull/1415)
 - *(cloud)* `cloud status` shows the account's plan, a hold stopping its apps, this month's
   allowances and the apps' states. `cloud events` lists recent account events, such as allowance
-  warnings and holds, newest first.
+  warnings and holds, newest first. [#1416](https://github.com/obeli-sk/obelisk/pull/1416)
+  [#1429](https://github.com/obeli-sk/obelisk/pull/1429)
 - *(server)* `PUT /v1/executions/{execution-id}/repair` applies writes to a workflow whose history
   no longer matches its code, without replaying it. Writes use the `captured_writes` shape of
   `advance`, so a repair can append history events, create children and schedules, respond to
@@ -23,30 +31,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   member, the first of which cancels them, nothing else follows on that join set, and only the
   last event may wait for a response. Finishing requires every child execution and delay to be
   awaited; otherwise the request fails with 422 or 409. A repaired child execution responds to
-  its parent.
+  its parent. [#1430](https://github.com/obeli-sk/obelisk/pull/1430)
+- *(api)* `GET /v1/executions` and `execution list` filter by `outdated` (unfinished executions
+  whose component digest is not in the active deployment), `upgrade_failed` (those whose
+  auto-upgrade to the active deployment failed) and repeatable `exclude_component_type`. The
+  active deployment's row in the deployment list reports `outdated` and `upgrade_failed` counts.
+  The Web UI hides webhook executions by default and can filter outdated and upgrade-failed ones.
+  [#1432](https://github.com/obeli-sk/obelisk/pull/1432)
+  [#1433](https://github.com/obeli-sk/obelisk/pull/1433)
 
 ### Changed
 
 - *(cloud)* `cloud token new` inherits the current token's expiry unless `--expires-at` is set.
   Use `-o` / `--output` for the private token file and `--force` to replace an existing file.
   `cloud token list` hides revoked tokens unless `--show-revoked` is set.
+  [#1426](https://github.com/obeli-sk/obelisk/pull/1426)
 - *(server)* A local `app_name` may contain interior underscores, e.g. `demo_agent`. Cloud app names
   stay DNS labels, so a template can use an underscore to work locally while forcing a rename
   (in app.toml or with `--app`) before `cloud app push`.
+  [#1419](https://github.com/obeli-sk/obelisk/pull/1419)
+- *(cloud)* `--app` / `OBELISK_APP_NAME` overrides the `app_name` of app.toml in every `cloud app`
+  command instead of failing on a mismatch; the local file is not modified. Only a name taken
+  from the file is validated as a cloud app name.
+  [#1418](https://github.com/obeli-sk/obelisk/pull/1418)
 - **Breaking:** *(server)* Outbound HTTP requests that set an `Obelisk-Int-*` header are denied, with an
   `outbound_http.denied` system event whose `rejected_by` is `reserved_header`. The prefix is
   reserved for headers Obelisk sends to integrations.
-- **Breaking:** *(cloud)* `cloud app new` only creates a bare app and fails when the name exists,
-  which makes it the way to be sure no existing app is reused, e.g. in CI. It no longer takes `-a`,
-  `--env`, `--secret`, `--fill` or `--fill-non-interactive`; configure the app with `cloud app stage`
-  or `cloud app push`. A `push` refused for missing values suggests `stage`.
+  [#1415](https://github.com/obeli-sk/obelisk/pull/1415)
+- **Breaking (RC):** *(cloud)* `cloud app new` only creates a bare app and fails when the name
+  exists, which makes it the way to be sure no existing app is reused, e.g. in CI. It no longer
+  takes `-a`, `--env`, `--secret`, `--fill` or `--fill-non-interactive`; configure the app with
+  `cloud app stage` or `cloud app push`. A `push` refused for missing values suggests `stage`.
+  [#1417](https://github.com/obeli-sk/obelisk/pull/1417)
 - *(cloud)* `cloud app push` creates a missing app with its app.toml and values in one request,
   so the apply only switches to the submitted deployment instead of reconfiguring a bare app.
+  [#1417](https://github.com/obeli-sk/obelisk/pull/1417)
 - *(cloud)* `cloud app stage` submits and stages `./deployment.toml` by default, like `push`;
   without the file the draft's deployment is kept. Staging a missing app requires a deployment
   (fails before creating the app), so applying its draft brings up the whole app.
+  [#1417](https://github.com/obeli-sk/obelisk/pull/1417)
+- *(cloud)* `cloud app delete` reports that the deletion was accepted; `cloud app status` shows the
+  app as deleting until it is gone. [#1428](https://github.com/obeli-sk/obelisk/pull/1428)
+- *(cli)* Cloud `--json` output is documented as unstable: it prints control-plane responses as
+  received. [#1435](https://github.com/obeli-sk/obelisk/pull/1435)
+- *(webhook)* Webhook executions are created locked, with retries disabled, until
+  `request_timeout + max_stream_duration` plus a minute, so an execution orphaned by a server
+  crash finishes as timed out. Every webhook response body is bounded by `max_stream_duration`,
+  including bodies with a `Content-Length`, and an expired stream aborts the connection instead of
+  ending cleanly. A valid `Content-Length` header is kept for every webhook. Server shutdown waits
+  for running webhooks. [#1431](https://github.com/obeli-sk/obelisk/pull/1431)
+- *(generate)* `generate new` places the starter apps' JS sources under `src/`.
+  [#1420](https://github.com/obeli-sk/obelisk/pull/1420)
+- *(build)* Updated Rust dependencies. [#1424](https://github.com/obeli-sk/obelisk/pull/1424)
+  [#1425](https://github.com/obeli-sk/obelisk/pull/1425)
 
-  
+### Fixed
+
+- *(webhook)* A V8 webhook records `Finished` when the client disconnects before the response
+  head or the request times out. [#1431](https://github.com/obeli-sk/obelisk/pull/1431)
+- *(webhook)* V8 webhooks see route parameters in `process.env`, as Boa and WASM webhooks do.
+  [#1434](https://github.com/obeli-sk/obelisk/pull/1434)
+
 ## [0.43.0-rc.20](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.19...v0.43.0-rc.20)
 
 This release candidate lets cloud app owners read their app's logs and restore its database from
