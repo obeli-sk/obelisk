@@ -1,23 +1,25 @@
 //! Operator repair: apply captured writes to a workflow whose history diverges from the active code.
 
 use crate::activity::cancel_registry::CancelRegistry;
-use crate::cancellation_driver::{ReconstructError, ReconstructedJoinSets, reconstruct_join_sets};
+use crate::cancellation_driver::resolve_child_component_types;
 use crate::workflow::replay_db_proxy::{InternalCapturedWrite, apply_writes};
 use concepts::{
-    ExecutionId, ExecutionMetadata, FunctionFqn, FunctionMetadata, FunctionRegistry, JoinSetId,
-    Params,
+    ComponentType, ExecutionId, ExecutionMetadata, FunctionFqn, FunctionMetadata, FunctionRegistry,
+    JoinSetId, Params,
     component_id::Digest,
     persisted_value::compact_json_sha256,
     prefixed_ulid::{DeploymentId, ExecutionIdDerived},
     storage::{
         AppendRequest, CapturedDbWrite, CreateRequest, DbConnection, DbErrorRead, DbErrorWrite,
         DbPool, ExecutionLog, ExecutionRequest, HistoryEvent, HistoryEventScheduleAt,
-        JoinSetRequest, PendingState, PersistedParams, StubRetVal, StubRetValHash, Version,
+        JoinNextTryOutcome, JoinSetRequest, PendingState, PersistedParams, StubRetVal,
+        StubRetValHash, Version,
     },
 };
-use db_common::{JoinSetOpenTrackerError, JoinSetResponseId};
+use db_common::{JoinSetCloseCancellations, JoinSetMember, JoinSetOpenTracker, JoinSetResponseId};
+use indexmap::IndexMap;
 use jiff::Timestamp;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepairError {
@@ -33,8 +35,6 @@ pub enum RepairError {
     ReturnTypeMismatch(FunctionFqn),
     #[error("cannot finish with unawaited join set members: {}", format_members(.0))]
     Unawaited(Vec<JoinSetResponseId>),
-    #[error(transparent)]
-    OpenTracker(#[from] JoinSetOpenTrackerError),
     #[error(transparent)]
     DbError(#[from] DbErrorWrite),
 }
@@ -56,15 +56,6 @@ impl From<DbErrorRead> for RepairError {
     }
 }
 
-impl From<ReconstructError> for RepairError {
-    fn from(err: ReconstructError) -> Self {
-        match err {
-            ReconstructError::Read(err) => Self::from(err),
-            ReconstructError::OpenTracker(err) => Self::OpenTracker(err),
-        }
-    }
-}
-
 pub(crate) struct RepairEnv<'a> {
     pub(crate) db_pool: &'a dyn DbPool,
     pub(crate) cancel_registry: &'a CancelRegistry,
@@ -80,9 +71,12 @@ pub(crate) struct RepairEnv<'a> {
 /// Every write is validated before any is applied: writes must target this execution
 /// (or a stub child of it), follow its version, carry only history events, and create
 /// exactly the executions their events request. Components are resolved from the
-/// registry. Return values must match their function's return type, and `AppendFinished`
-/// is accepted only when every child and delay has been awaited, so no child outlives
-/// the repaired workflow. Timestamps and backtraces in the supplied writes are ignored.
+/// registry. Return values must match their function's return type. Join sets follow the
+/// runtime's rules: a closing `JoinNext` is appended once per unawaited member and the
+/// first one cancels them, a closed join set takes no requests, and only the last event
+/// may wait for a response. `AppendFinished` is accepted only when every child and delay
+/// has been awaited, so no child outlives the repaired workflow. Timestamps and
+/// backtraces in the supplied writes are ignored.
 pub(crate) async fn repair(
     env: RepairEnv<'_>,
     execution_id: ExecutionId,
@@ -98,6 +92,7 @@ pub(crate) async fn repair(
         PendingState::Cancelling(_) => return Err(RepairError::IllegalState("cancelling")),
         _ => {}
     }
+    let join_sets = JoinSets::from_log(conn.as_ref(), &log).await?;
     let mut checker = Checker {
         env: &env,
         conn: conn.as_ref(),
@@ -106,12 +101,13 @@ pub(crate) async fn repair(
         next_version: log.next_version.clone(),
         history: Vec::new(),
         stub_responses: HashMap::new(),
+        join_sets,
     };
     let last = writes.len() - 1;
     let mut validated = Vec::with_capacity(writes.len());
     for (index, write) in writes.into_iter().enumerate() {
-        let write = checker.check(index, index == last, write).await?;
-        validated.push(InternalCapturedWrite::new(write));
+        let (write, cancellations) = checker.check(index, index == last, write).await?;
+        validated.push(InternalCapturedWrite::new(write, cancellations));
     }
     apply_writes(
         conn.as_ref(),
@@ -160,6 +156,7 @@ struct Checker<'a> {
     history: Vec<HistoryEvent>,
     /// Stub responses written by the writes checked so far.
     stub_responses: HashMap<ExecutionIdDerived, StubRetValHash>,
+    join_sets: JoinSets,
 }
 
 impl Checker<'_> {
@@ -168,7 +165,7 @@ impl Checker<'_> {
         index: usize,
         is_last: bool,
         write: CapturedDbWrite,
-    ) -> Result<CapturedDbWrite, RepairError> {
+    ) -> Result<(CapturedDbWrite, Option<JoinSetCloseCancellations>), RepairError> {
         let invalid = |reason: &str| RepairError::InvalidWrite {
             index,
             reason: reason.to_string(),
@@ -182,20 +179,21 @@ impl Checker<'_> {
                 backtraces: _,
             } => {
                 let mut batch = vec![req];
-                let expected = self
-                    .check_batch(index, &execution_id, &version, &mut batch)
+                let (expected, cancellations) = self
+                    .check_batch(index, is_last, &execution_id, &version, &mut batch)
                     .await?;
                 if !expected.is_empty() {
                     return Err(invalid(
                         "events requesting an execution must use `append_batch_create_new_execution`",
                     ));
                 }
-                Ok(CapturedDbWrite::Append {
+                let write = CapturedDbWrite::Append {
                     execution_id,
                     version,
                     req: batch.pop().expect("batch has one event"),
                     backtraces: Vec::new(),
-                })
+                };
+                Ok((write, cancellations))
             }
             CapturedDbWrite::AppendBatch {
                 current_time: _,
@@ -204,21 +202,22 @@ impl Checker<'_> {
                 version,
                 backtraces: _,
             } => {
-                let expected = self
-                    .check_batch(index, &execution_id, &version, &mut batch)
+                let (expected, cancellations) = self
+                    .check_batch(index, is_last, &execution_id, &version, &mut batch)
                     .await?;
                 if !expected.is_empty() {
                     return Err(invalid(
                         "events requesting an execution must use `append_batch_create_new_execution`",
                     ));
                 }
-                Ok(CapturedDbWrite::AppendBatch {
+                let write = CapturedDbWrite::AppendBatch {
                     current_time: now,
                     batch,
                     execution_id,
                     version,
                     backtraces: Vec::new(),
-                })
+                };
+                Ok((write, cancellations))
             }
             CapturedDbWrite::AppendBatchWithDelayResponse {
                 current_time: _,
@@ -242,15 +241,20 @@ impl Checker<'_> {
                         "the delay response must answer a delay requested in the same batch",
                     ));
                 }
-                let expected = self
-                    .check_batch(index, &execution_id, &version, &mut batch)
+                // The response is written together with the batch, so its `JoinNext` does not wait.
+                self.join_sets.add_response(
+                    join_set_id.clone(),
+                    JoinSetResponseId::DelayId(delay_id.clone()),
+                );
+                let (expected, cancellations) = self
+                    .check_batch(index, is_last, &execution_id, &version, &mut batch)
                     .await?;
                 if !expected.is_empty() {
                     return Err(invalid(
                         "events requesting an execution must use `append_batch_create_new_execution`",
                     ));
                 }
-                Ok(CapturedDbWrite::AppendBatchWithDelayResponse {
+                let write = CapturedDbWrite::AppendBatchWithDelayResponse {
                     current_time: now,
                     batch,
                     execution_id,
@@ -258,7 +262,8 @@ impl Checker<'_> {
                     join_set_id,
                     delay_id,
                     backtraces: Vec::new(),
-                })
+                };
+                Ok((write, cancellations))
             }
             CapturedDbWrite::AppendBatchCreateNewExecution {
                 current_time: _,
@@ -268,18 +273,19 @@ impl Checker<'_> {
                 child_req,
                 backtraces: _,
             } => {
-                let expected = self
-                    .check_batch(index, &execution_id, &version, &mut batch)
+                let (expected, cancellations) = self
+                    .check_batch(index, is_last, &execution_id, &version, &mut batch)
                     .await?;
                 let child_req = self.check_creates(index, &expected, child_req)?;
-                Ok(CapturedDbWrite::AppendBatchCreateNewExecution {
+                let write = CapturedDbWrite::AppendBatchCreateNewExecution {
                     current_time: now,
                     batch,
                     execution_id,
                     version,
                     child_req,
                     backtraces: Vec::new(),
-                })
+                };
+                Ok((write, cancellations))
             }
             CapturedDbWrite::AppendStubResponse {
                 mut events,
@@ -333,17 +339,25 @@ impl Checker<'_> {
                 if !conforms {
                     return Err(RepairError::ReturnTypeMismatch(stub_ffqn));
                 }
+                let response_id = JoinSetResponseId::ChildExecutionId(stub_id.clone());
+                if self.join_sets.responded.contains(&response_id) {
+                    return Err(invalid(
+                        "stub execution is already finished or cancelled by a join set close",
+                    ));
+                }
+                self.join_sets.add_response(join_set_id, response_id);
                 self.stub_responses.insert(
                     stub_id.clone(),
                     StubRetVal::Typed(response.result.clone()).hash(),
                 );
                 response.created_at = now;
-                Ok(CapturedDbWrite::AppendStubResponse {
+                let write = CapturedDbWrite::AppendStubResponse {
                     events,
                     response,
                     current_time: now,
                     backtraces: Vec::new(),
-                })
+                };
+                Ok((write, None))
             }
             CapturedDbWrite::AppendFinished {
                 execution_id,
@@ -369,17 +383,18 @@ impl Checker<'_> {
                 if !conforms {
                     return Err(RepairError::ReturnTypeMismatch(ffqn.clone()));
                 }
-                let unawaited = unawaited_members(self.conn, self.log, &self.history).await?;
+                let unawaited = self.join_sets.unawaited();
                 if !unawaited.is_empty() {
                     return Err(RepairError::Unawaited(unawaited));
                 }
-                Ok(CapturedDbWrite::AppendFinished {
+                let write = CapturedDbWrite::AppendFinished {
                     execution_id,
                     version,
                     current_time: now,
                     retval,
                     parent,
-                })
+                };
+                Ok((write, None))
             }
         }
     }
@@ -410,14 +425,16 @@ impl Checker<'_> {
         }
     }
 
-    /// Check a batch appended to this execution, returning the executions its events request.
+    /// Check a batch appended to this execution, returning the executions its events request
+    /// and the cancellations of a join set it starts closing.
     async fn check_batch(
         &mut self,
         index: usize,
+        is_last_write: bool,
         execution_id: &ExecutionId,
         version: &Version,
         batch: &mut [AppendRequest],
-    ) -> Result<Vec<ExpectedCreate>, RepairError> {
+    ) -> Result<(Vec<ExpectedCreate>, Option<JoinSetCloseCancellations>), RepairError> {
         let invalid = |reason: &str| RepairError::InvalidWrite {
             index,
             reason: reason.to_string(),
@@ -427,7 +444,9 @@ impl Checker<'_> {
             return Err(invalid("batch must not be empty"));
         }
         let mut expected = Vec::new();
-        for req in batch.iter_mut() {
+        let mut cancellations = None;
+        let last_event = batch.len() - 1;
+        for (event_index, req) in batch.iter_mut().enumerate() {
             req.created_at = self.env.now;
             let ExecutionRequest::HistoryEvent { event } = &req.event else {
                 return Err(invalid(
@@ -449,6 +468,17 @@ impl Checker<'_> {
                     let PersistedParams::Inline(params) = params else {
                         return Err(invalid("a requested child must have inline params"));
                     };
+                    let Some((_, component_id)) =
+                        self.env.fn_registry.get_by_exported_function(target_ffqn)
+                    else {
+                        return Err(RepairError::InvalidWrite {
+                            index,
+                            reason: format!("function `{target_ffqn}` not found"),
+                        });
+                    };
+                    self.join_sets
+                        .child_types
+                        .insert(child_execution_id.clone(), component_id.component_type);
                     let hash = compact_json_sha256(params);
                     if params_hash
                         .as_ref()
@@ -491,11 +521,22 @@ impl Checker<'_> {
                 }
                 _ => {}
             }
+            let may_wait = is_last_write && event_index == last_event;
+            let closed = self
+                .join_sets
+                .apply(event, may_wait, self.env.now)
+                .map_err(|reason| RepairError::InvalidWrite { index, reason })?;
+            if closed.is_some() {
+                if cancellations.is_some() {
+                    return Err(invalid("a write can start closing at most one join set"));
+                }
+                cancellations = closed;
+            }
             self.history.push(event.clone());
         }
         let count = u32::try_from(batch.len()).expect("batch fits in u32");
         self.next_version = Version::new(self.next_version.0 + count);
-        Ok(expected)
+        Ok((expected, cancellations))
     }
 
     /// Match `child_req` one to one with `expected`, rebuilding each from the registry.
@@ -645,47 +686,327 @@ fn typecheck_params(params: &Params, metadata: &FunctionMetadata) -> Result<(), 
     .map_err(|err| err.to_string())
 }
 
-/// Children and delays that are either not awaited, or closed without a response.
-async fn unawaited_members(
-    conn: &dyn DbConnection,
-    log: &ExecutionLog,
-    history: &[HistoryEvent],
-) -> Result<Vec<JoinSetResponseId>, RepairError> {
-    let ReconstructedJoinSets { tracker, responses } =
-        reconstruct_join_sets(conn, log, history).await?;
-    let mut unawaited: Vec<JoinSetResponseId> = tracker
-        .open_join_sets()
-        .values()
-        .flat_map(|members| members.keys().cloned())
-        .collect();
-    // A closing `JoinNext` drops its whole join set, so check responses separately.
-    let responded: HashSet<JoinSetResponseId> = responses.into_iter().collect();
-    let requested = log
-        .event_history()
-        .map(|(event, _version)| event)
-        .chain(history.iter().cloned())
-        .filter_map(|event| match event {
-            HistoryEvent::JoinSetRequest {
-                request:
-                    JoinSetRequest::ChildExecutionRequest {
-                        child_execution_id,
-                        result: Ok(()),
-                        ..
-                    },
-                ..
-            } => Some(JoinSetResponseId::ChildExecutionId(child_execution_id)),
-            HistoryEvent::JoinSetRequest {
-                request: JoinSetRequest::DelayRequest { delay_id, .. },
-                ..
-            } => Some(JoinSetResponseId::DelayId(delay_id)),
-            _ => None,
-        });
-    for member in requested {
-        if !responded.contains(&member) && !unawaited.contains(&member) {
-            unawaited.push(member);
+/// Join sets of the repaired execution, advanced event by event under the runtime's rules.
+///
+/// Seeded leniently from the log, which the runtime wrote, then strict for the repair's events.
+struct JoinSets {
+    strict: bool,
+    open: JoinSetOpenTracker,
+    /// Join sets with a closing `JoinNext`, with their members not awaited yet.
+    closing: HashMap<JoinSetId, Closing>,
+    /// Responses not consumed by a `JoinNext` yet, per join set in cursor order.
+    responses: HashMap<JoinSetId, VecDeque<JoinSetResponseId>>,
+    /// Every response written so far.
+    responded: HashSet<JoinSetResponseId>,
+    /// `JoinNext`s appended without a response; the next responses of the join set go to them.
+    waiting: HashMap<JoinSetId, usize>,
+    /// Counted like the runtime does when choosing between `JoinNext` and `JoinNextTooMany`.
+    submissions: HashMap<JoinSetId, usize>,
+    join_nexts: HashMap<JoinSetId, usize>,
+    child_types: HashMap<ExecutionIdDerived, ComponentType>,
+}
+
+struct Closing {
+    members: IndexMap<JoinSetResponseId, JoinSetMember>,
+    /// Closing `JoinNext`s still to be appended.
+    remaining: usize,
+}
+
+impl JoinSets {
+    async fn from_log(conn: &dyn DbConnection, log: &ExecutionLog) -> Result<Self, RepairError> {
+        let mut join_sets = JoinSets {
+            strict: false,
+            open: JoinSetOpenTracker::new(),
+            closing: HashMap::new(),
+            responses: HashMap::new(),
+            responded: HashSet::new(),
+            waiting: HashMap::new(),
+            submissions: HashMap::new(),
+            join_nexts: HashMap::new(),
+            child_types: resolve_child_component_types(conn, log).await?,
+        };
+        for response in &log.responses {
+            join_sets.add_response(
+                response.event.event.join_set_id.clone(),
+                JoinSetResponseId::from(&response.event.event.event),
+            );
+        }
+        for (event, _version) in log.event_history() {
+            // Lenient: a violation skips the event, like the cancellation driver's reconstruction.
+            let _ = join_sets.apply(&event, true, Timestamp::UNIX_EPOCH);
+        }
+        join_sets.strict = true;
+        Ok(join_sets)
+    }
+
+    fn violation(&self, reason: String) -> Result<Option<JoinSetCloseCancellations>, String> {
+        if self.strict { Err(reason) } else { Ok(None) }
+    }
+
+    fn count(counts: &HashMap<JoinSetId, usize>, join_set_id: &JoinSetId) -> usize {
+        counts.get(join_set_id).copied().unwrap_or_default()
+    }
+
+    fn members_len(&self, join_set_id: &JoinSetId) -> usize {
+        self.open
+            .open_join_sets()
+            .get(join_set_id)
+            .or_else(|| {
+                self.closing
+                    .get(join_set_id)
+                    .map(|closing| &closing.members)
+            })
+            .map_or(0, IndexMap::len)
+    }
+
+    fn has_response(&self, join_set_id: &JoinSetId) -> bool {
+        self.responses
+            .get(join_set_id)
+            .is_some_and(|responses| !responses.is_empty())
+    }
+
+    /// Record a response, handing it to a waiting `JoinNext` if there is one.
+    fn add_response(&mut self, join_set_id: JoinSetId, response_id: JoinSetResponseId) {
+        self.responded.insert(response_id.clone());
+        if let Some(waiting) = self.waiting.get_mut(&join_set_id)
+            && *waiting > 0
+        {
+            *waiting -= 1;
+            self.remove_member(&join_set_id, &response_id);
+        } else {
+            self.responses
+                .entry(join_set_id)
+                .or_default()
+                .push_back(response_id);
         }
     }
-    Ok(unawaited)
+
+    fn remove_member(&mut self, join_set_id: &JoinSetId, response_id: &JoinSetResponseId) {
+        if self.open.remove_response(join_set_id, response_id).is_err()
+            && let Some(closing) = self.closing.get_mut(join_set_id)
+        {
+            closing.members.shift_remove(response_id);
+        }
+    }
+
+    /// Consume the next response of a `JoinNext`, or make it wait if allowed.
+    fn await_next(&mut self, join_set_id: &JoinSetId, may_wait: bool) -> Result<(), String> {
+        *self.join_nexts.entry(join_set_id.clone()).or_default() += 1;
+        if let Some(response_id) = self
+            .responses
+            .get_mut(join_set_id)
+            .and_then(VecDeque::pop_front)
+        {
+            self.remove_member(join_set_id, &response_id);
+            return Ok(());
+        }
+        let waiting = Self::count(&self.waiting, join_set_id);
+        if self.strict && !may_wait {
+            return Err(format!(
+                "`JoinNext` on `{join_set_id}` has no response, only the last event can wait for one"
+            ));
+        }
+        if self.strict && self.members_len(join_set_id) <= waiting {
+            return Err(format!(
+                "`JoinNext` on `{join_set_id}` would wait for a response that never comes"
+            ));
+        }
+        *self.waiting.entry(join_set_id.clone()).or_default() += 1;
+        Ok(())
+    }
+
+    /// Apply a history event, returning the cancellations when it starts closing a join set.
+    fn apply(
+        &mut self,
+        event: &HistoryEvent,
+        may_wait: bool,
+        now: Timestamp,
+    ) -> Result<Option<JoinSetCloseCancellations>, String> {
+        match event {
+            HistoryEvent::JoinSetCreate { join_set_id } => {
+                if self.open.open_join_sets().contains_key(join_set_id)
+                    || self.closing.contains_key(join_set_id)
+                {
+                    return self.violation(format!("join set `{join_set_id}` already exists"));
+                }
+                self.open
+                    .create_join_set(join_set_id.clone())
+                    .expect("join set is new");
+            }
+            HistoryEvent::JoinSetRequest {
+                join_set_id,
+                request,
+            } => {
+                if !self.open.open_join_sets().contains_key(join_set_id) {
+                    return self.violation(format!("join set `{join_set_id}` is not open"));
+                }
+                *self.submissions.entry(join_set_id.clone()).or_default() += 1;
+                match request {
+                    JoinSetRequest::ChildExecutionRequest {
+                        child_execution_id,
+                        target_ffqn,
+                        result: Ok(()),
+                        ..
+                    } => {
+                        let Some(component_type) = self.child_types.get(child_execution_id) else {
+                            return self.violation(format!(
+                                "component of `{child_execution_id}` is unknown"
+                            ));
+                        };
+                        self.open
+                            .insert_child(
+                                join_set_id,
+                                child_execution_id.clone(),
+                                *component_type,
+                                target_ffqn.clone(),
+                            )
+                            .expect("join set is open");
+                    }
+                    JoinSetRequest::ChildExecutionRequest { result: Err(_), .. } => {}
+                    JoinSetRequest::DelayRequest { delay_id, .. } => {
+                        self.open
+                            .insert_delay(join_set_id, delay_id.clone())
+                            .expect("join set is open");
+                    }
+                }
+            }
+            HistoryEvent::JoinNext {
+                join_set_id,
+                closing,
+                ..
+            } => {
+                let open_members = self
+                    .open
+                    .open_join_sets()
+                    .get(join_set_id)
+                    .map(IndexMap::len);
+                let closing_remaining = self
+                    .closing
+                    .get(join_set_id)
+                    .map(|closing| closing.remaining);
+                // Once closing starts, only its closing `JoinNext`s can follow.
+                match (closing, open_members, closing_remaining) {
+                    (true, Some(0), _) => {
+                        return self.violation(format!(
+                            "join set `{join_set_id}` has no unawaited members to close"
+                        ));
+                    }
+                    (_, Some(_), _) | (true, None, Some(1..)) => {}
+                    _ => {
+                        return self.violation(format!("join set `{join_set_id}` is not open"));
+                    }
+                }
+                if Self::count(&self.submissions, join_set_id)
+                    <= Self::count(&self.join_nexts, join_set_id)
+                {
+                    return self.violation(format!(
+                        "every submission to `{join_set_id}` is awaited, expected `JoinNextTooMany`"
+                    ));
+                }
+                let mut cancellations = None;
+                if *closing {
+                    if open_members.is_some() {
+                        let members = self
+                            .open
+                            .close_join_set(join_set_id)
+                            .expect("join set is open");
+                        let classified = members.clone();
+                        self.closing.insert(
+                            join_set_id.clone(),
+                            Closing {
+                                remaining: members.len(),
+                                members,
+                            },
+                        );
+                        cancellations = self.start_close(join_set_id, classified, now);
+                    }
+                    self.closing
+                        .get_mut(join_set_id)
+                        .expect("join set is closing")
+                        .remaining -= 1;
+                }
+                self.await_next(join_set_id, may_wait)?;
+                return Ok(cancellations);
+            }
+            HistoryEvent::JoinNextTry {
+                join_set_id,
+                outcome,
+            } => {
+                if !self.open.open_join_sets().contains_key(join_set_id) {
+                    return self.violation(format!("join set `{join_set_id}` is not open"));
+                }
+                let actual = if self.has_response(join_set_id) {
+                    JoinNextTryOutcome::Found
+                } else if self.members_len(join_set_id) > 0 {
+                    JoinNextTryOutcome::Pending
+                } else {
+                    JoinNextTryOutcome::AllProcessed
+                };
+                if *outcome != actual {
+                    return self.violation(format!(
+                        "`JoinNextTry` on `{join_set_id}` must be `{actual}`"
+                    ));
+                }
+                if actual == JoinNextTryOutcome::Found {
+                    let response_id = self
+                        .responses
+                        .get_mut(join_set_id)
+                        .and_then(VecDeque::pop_front)
+                        .expect("response is available");
+                    self.remove_member(join_set_id, &response_id);
+                }
+            }
+            HistoryEvent::JoinNextTooMany { join_set_id, .. } => {
+                // A closed join set has no handle left in the workflow, so nothing awaits it.
+                if !self.open.open_join_sets().contains_key(join_set_id) {
+                    return self.violation(format!("join set `{join_set_id}` is not open"));
+                }
+                if Self::count(&self.submissions, join_set_id)
+                    > Self::count(&self.join_nexts, join_set_id)
+                {
+                    return self.violation(format!(
+                        "`{join_set_id}` has unawaited submissions, expected `JoinNext`"
+                    ));
+                }
+            }
+            HistoryEvent::Persist { .. }
+            | HistoryEvent::Schedule { .. }
+            | HistoryEvent::Stub { .. } => {}
+        }
+        Ok(None)
+    }
+
+    /// Cancellations issued by the first closing `JoinNext`, as in the runtime's `join-set-close`.
+    /// Stubs and delays are answered inline when the write is applied.
+    fn start_close(
+        &mut self,
+        join_set_id: &JoinSetId,
+        members: IndexMap<JoinSetResponseId, JoinSetMember>,
+        now: Timestamp,
+    ) -> Option<JoinSetCloseCancellations> {
+        if !self.strict {
+            // The log already holds the responses its cancellations produced.
+            return None;
+        }
+        // Applied in reverse creation order.
+        for (response_id, member) in members.iter().rev() {
+            let inline = matches!(response_id, JoinSetResponseId::DelayId(_)) || member.is_stub();
+            if inline && !self.responded.contains(response_id) {
+                self.add_response(join_set_id.clone(), response_id.clone());
+            }
+        }
+        JoinSetCloseCancellations::classify(members.into_iter(), now)
+    }
+
+    /// Children and delays not awaited by a `JoinNext` that got its response.
+    fn unawaited(&self) -> Vec<JoinSetResponseId> {
+        self.open
+            .open_join_sets()
+            .values()
+            .chain(self.closing.values().map(|closing| &closing.members))
+            .flat_map(|members| members.keys().cloned())
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -958,14 +1279,12 @@ mod tests {
 
         // Finishing the parent.
         let version = next_version(parent_id.clone()).await;
-        let close_all = |version: Version| {
-            batch(
-                version,
-                vec![closing(&join_set_id, now), closing(&stub_join_set_id, now)],
-            )
+        let close = |version: Version, join_set_id: &JoinSetId| {
+            batch(version, vec![closing(join_set_id, now)])
         };
+        let close_stub = close(version.clone(), &stub_join_set_id);
+        let close_child = close(Version::new(version.0 + 1), &join_set_id);
         let after_close = Version::new(version.0 + 2);
-        let unawaited = vec![JoinSetResponseId::ChildExecutionId(child_id.clone())];
         assert_matches::assert_matches!(
             repair_writes(
                 parent_id.clone(),
@@ -980,49 +1299,162 @@ mod tests {
                 vec![finish(parent_id.clone(), version.clone(), SUPPORTED_RETURN_VALUE_OK_EMPTY, None)]
             )
             .await,
-            Err(RepairError::Unawaited(members)) if members.contains(&unawaited[0])
+            Err(RepairError::Unawaited(members))
+                if members.contains(&JoinSetResponseId::ChildExecutionId(child_id.clone()))
+                    && members.contains(&JoinSetResponseId::ChildExecutionId(stub_id.clone()))
         );
-        // Closing the join set does not finish the still running child.
+        // The closing `JoinNext` waits for the running child, so nothing can follow it.
         assert_matches::assert_matches!(
             repair_writes(
                 parent_id.clone(),
                 vec![
-                    close_all(version.clone()),
+                    close_stub.clone(),
+                    close_child.clone(),
                     finish(parent_id.clone(), after_close.clone(), SUPPORTED_RETURN_VALUE_OK_EMPTY, None),
                 ]
             )
             .await,
-            Err(RepairError::Unawaited(members)) if members == unawaited
+            Err(RepairError::InvalidWrite { index: 1, reason }) if reason.contains("only the last event")
+        );
+        // One closing `JoinNext` per unawaited member.
+        assert_matches::assert_matches!(
+            repair_writes(
+                parent_id.clone(),
+                vec![batch(
+                    version.clone(),
+                    vec![closing(&stub_join_set_id, now), closing(&stub_join_set_id, now)]
+                )]
+            )
+            .await,
+            Err(RepairError::InvalidWrite { index: 0, reason }) if reason.contains("is not open")
+        );
+        assert_matches::assert_matches!(
+            repair_writes(
+                parent_id.clone(),
+                vec![batch(
+                    version.clone(),
+                    vec![HistoryEvent::JoinNextTooMany {
+                        join_set_id: join_set_id.clone(),
+                        requested_ffqn: None,
+                    }]
+                )]
+            )
+            .await,
+            Err(RepairError::InvalidWrite { index: 0, .. })
+        );
+        // Once closing starts, only its closing `JoinNext`s can follow on that join set.
+        let after_close_stub = Version::new(version.0 + 1);
+        for event in [
+            HistoryEvent::JoinNext {
+                join_set_id: stub_join_set_id.clone(),
+                run_expires_at: now,
+                requested_ffqn: None,
+                closing: false,
+            },
+            HistoryEvent::JoinNextTooMany {
+                join_set_id: stub_join_set_id.clone(),
+                requested_ffqn: None,
+            },
+            HistoryEvent::JoinNextTry {
+                join_set_id: stub_join_set_id.clone(),
+                outcome: JoinNextTryOutcome::AllProcessed,
+            },
+        ] {
+            assert_matches::assert_matches!(
+                repair_writes(
+                    parent_id.clone(),
+                    vec![close_stub.clone(), batch(after_close_stub.clone(), vec![event])]
+                )
+                .await,
+                Err(RepairError::InvalidWrite { index: 1, reason }) if reason.contains("is not open")
+            );
+        }
+        let late_child = parent_id.next_level(&stub_join_set_id);
+        assert_matches::assert_matches!(
+            repair_writes(
+                parent_id.clone(),
+                vec![
+                    close_stub.clone(),
+                    create_children(
+                        Version::new(version.0 + 1),
+                        vec![child_request(&stub_join_set_id, &late_child)],
+                        vec![create(ExecutionId::Derived(late_child.clone()))],
+                    ),
+                ]
+            )
+            .await,
+            Err(RepairError::InvalidWrite { index: 1, reason }) if reason.contains("is not open")
+        );
+        assert_matches::assert_matches!(
+            repair_writes(
+                parent_id.clone(),
+                vec![close(Version::new(0), &stub_join_set_id)]
+            )
+            .await,
+            Err(RepairError::VersionMismatch { .. })
+        );
+        assert_eq!(
+            version,
+            next_version(parent_id.clone()).await,
+            "nothing applied"
         );
 
-        // Finishing the child responds to the parent.
+        // Closing the join set requests cancellation of the running child.
+        repair_writes(parent_id.clone(), vec![close_stub, close_child])
+            .await
+            .unwrap();
         let child = ExecutionId::Derived(child_id.clone());
-        repair_writes(
-            child.clone(),
-            vec![finish(
-                child.clone(),
-                next_version(child).await,
-                SUPPORTED_RETURN_VALUE_OK_EMPTY,
-                Some((parent_id.clone(), join_set_id.clone())),
-            )],
+        let child_log = conn.get(&child).await.unwrap();
+        assert_matches::assert_matches!(child_log.pending_state, PendingState::Cancelling(_));
+        assert_matches::assert_matches!(
+            repair_writes(
+                parent_id.clone(),
+                vec![finish(parent_id.clone(), after_close.clone(), SUPPORTED_RETURN_VALUE_OK_EMPTY, None)]
+            )
+            .await,
+            Err(RepairError::Unawaited(members))
+                if members == [JoinSetResponseId::ChildExecutionId(child_id.clone())]
+        );
+        // The activity worker finishes the child, whose response unblocks the parent.
+        let cancelled =
+            SupportedFunctionReturnValue::ExecutionFailure(concepts::FinishedExecutionFailure {
+                reason: None,
+                kind: concepts::ExecutionFailureKind::Cancelled,
+                detail: None,
+            });
+        conn.append_batch_respond_to_parent(
+            AppendEventsToExecution {
+                execution_id: child,
+                version: child_log.next_version.clone(),
+                batch: vec![AppendRequest {
+                    created_at: now,
+                    event: ExecutionRequest::Finished {
+                        retval: cancelled.clone(),
+                        http_client_traces: None,
+                        http_response: None,
+                    },
+                }],
+            },
+            AppendResponseToExecution {
+                parent_execution_id: parent_id.clone(),
+                created_at: now,
+                join_set_id: join_set_id.clone(),
+                child_execution_id: child_id.clone(),
+                finished_version: child_log.next_version,
+                result: cancelled,
+            },
+            now,
         )
         .await
         .unwrap();
-        assert_matches::assert_matches!(
-            repair_writes(parent_id.clone(), vec![close_all(Version::new(0))]).await,
-            Err(RepairError::VersionMismatch { .. })
-        );
         repair_writes(
             parent_id.clone(),
-            vec![
-                close_all(version.clone()),
-                finish(
-                    parent_id.clone(),
-                    after_close,
-                    SUPPORTED_RETURN_VALUE_OK_EMPTY,
-                    None,
-                ),
-            ],
+            vec![finish(
+                parent_id.clone(),
+                after_close,
+                SUPPORTED_RETURN_VALUE_OK_EMPTY,
+                None,
+            )],
         )
         .await
         .unwrap();
@@ -1042,6 +1474,135 @@ mod tests {
             )
             .await,
             Err(RepairError::IllegalState("finished"))
+        );
+        drop(conn);
+        db_close.close().await;
+    }
+
+    /// Closing a join set cancels its pending delay inline, so the closing `JoinNext`
+    /// does not wait and the workflow can finish in the same repair.
+    #[tokio::test]
+    async fn repair_close_cancels_delay_and_finishes() {
+        let sim_clock = SimClock::default();
+        let (_guard, db_pool, db_close) = Database::Sqlite.set_up().await;
+        let conn = db_pool.connection().await.unwrap();
+        let now = sim_clock.now();
+        let cancel_registry = CancelRegistry::new();
+        let fn_registry = fn_registry_dummy(&[CANCELLABLE_FFQN]);
+        let exports = [FunctionMetadata {
+            ffqn: CANCELLABLE_FFQN,
+            parameter_types: ParameterTypes(Vec::new()),
+            return_type: RETURN_TYPE_DUMMY,
+            extension: None,
+            submittable: true,
+        }];
+        let execution_id = ExecutionId::generate();
+        conn.create(CreateRequest {
+            created_at: now,
+            execution_id: execution_id.clone(),
+            ffqn: CANCELLABLE_FFQN,
+            params: Params::empty(),
+            parent: None,
+            metadata: ExecutionMetadata::empty(),
+            scheduled_at: now,
+            component_id: ComponentId::dummy_workflow(),
+            deployment_id: DEPLOYMENT_ID_DUMMY,
+            scheduled_by: None,
+            paused: false,
+            max_persisted_value_size_bytes: u64::MAX,
+        })
+        .await
+        .unwrap();
+        let join_set_id = JoinSetId::new(JoinSetKind::Named, StrVariant::Static("timer")).unwrap();
+        let delay_id = concepts::prefixed_ulid::DelayId::new(&execution_id, &join_set_id);
+        let version = conn.get(&execution_id).await.unwrap().next_version;
+        let empty_join_set_id =
+            JoinSetId::new(JoinSetKind::Named, StrVariant::Static("empty")).unwrap();
+        let writes = |events: Vec<HistoryEvent>| {
+            let finished_version = Version::new(version.0 + u32::try_from(events.len()).unwrap());
+            vec![
+                CapturedDbWrite::AppendBatch {
+                    current_time: now,
+                    batch: events
+                        .into_iter()
+                        .map(|event| history(event, now))
+                        .collect(),
+                    execution_id: execution_id.clone(),
+                    version: version.clone(),
+                    backtraces: Vec::new(),
+                },
+                CapturedDbWrite::AppendFinished {
+                    execution_id: execution_id.clone(),
+                    version: finished_version,
+                    current_time: now,
+                    retval: SUPPORTED_RETURN_VALUE_OK_EMPTY,
+                    parent: None,
+                },
+            ]
+        };
+        let repair_writes = |writes: Vec<CapturedDbWrite>| {
+            let env = RepairEnv {
+                db_pool: db_pool.as_ref(),
+                cancel_registry: &cancel_registry,
+                fn_registry: fn_registry.as_ref(),
+                exports: &exports,
+                deployment_id: DEPLOYMENT_ID_DUMMY,
+                now,
+            };
+            repair(env, execution_id.clone(), writes)
+        };
+        let request_delay = vec![
+            HistoryEvent::JoinSetCreate {
+                join_set_id: join_set_id.clone(),
+            },
+            HistoryEvent::JoinSetRequest {
+                join_set_id: join_set_id.clone(),
+                request: JoinSetRequest::DelayRequest {
+                    delay_id: delay_id.clone(),
+                    expires_at: now + std::time::Duration::from_secs(3600),
+                    schedule_at: HistoryEventScheduleAt::In(std::time::Duration::from_secs(3600)),
+                    paused: false,
+                },
+            },
+        ];
+
+        // A join set without members has nothing to close.
+        assert_matches::assert_matches!(
+            repair_writes(writes(vec![
+                HistoryEvent::JoinSetCreate {
+                    join_set_id: empty_join_set_id.clone(),
+                },
+                closing(&empty_join_set_id, now),
+            ]))
+            .await,
+            Err(RepairError::InvalidWrite { index: 0, .. })
+        );
+        // The delay was not awaited.
+        assert_matches::assert_matches!(
+            repair_writes(writes(request_delay.clone())).await,
+            Err(RepairError::Unawaited(members))
+                if members == [JoinSetResponseId::DelayId(delay_id.clone())]
+        );
+        // `JoinNextTry` must report the pending delay.
+        let mut try_found = request_delay.clone();
+        try_found.push(HistoryEvent::JoinNextTry {
+            join_set_id: join_set_id.clone(),
+            outcome: JoinNextTryOutcome::Found,
+        });
+        assert_matches::assert_matches!(
+            repair_writes(writes(try_found)).await,
+            Err(RepairError::InvalidWrite { index: 0, reason }) if reason.contains("`pending`")
+        );
+
+        let mut close = request_delay;
+        close.push(closing(&join_set_id, now));
+        repair_writes(writes(close)).await.unwrap();
+        let log = conn.get(&execution_id).await.unwrap();
+        assert_matches::assert_matches!(log.pending_state, PendingState::Finished(_));
+        assert_matches::assert_matches!(
+            log.responses.as_slice(),
+            [response] if JoinSetResponseId::from(&response.event.event.event)
+                == JoinSetResponseId::DelayId(delay_id)
         );
         drop(conn);
         db_close.close().await;

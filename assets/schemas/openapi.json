@@ -2222,7 +2222,7 @@
           "executions"
         ],
         "summary": "Apply operator-supplied writes to a workflow without replaying it.",
-        "description": "Writes use the same shape as advance and are validated before any is applied: they\nmust target this execution (or stub its children), start at its next version, carry\nonly history events, and create exactly the children and schedules their events\nrequest. Components are resolved from the active deployment, timestamps and\nbacktraces are ignored. Stub responses and `append_finished` must match the\nfunction's return type, and `append_finished` requires every child and delay to be\nawaited.",
+        "description": "Writes use the same shape as advance and are validated before any is applied: they\nmust target this execution (or stub its children), start at its next version, carry\nonly history events, and create exactly the children and schedules their events\nrequest. Components are resolved from the active deployment, timestamps and\nbacktraces are ignored. Join sets follow the runtime's rules: a closing `JoinNext`\nper unawaited member, the first of which cancels them, nothing else on that join\nset afterwards, and only the last event may wait for a response. Stub responses and\n`append_finished` must match the function's return type, and `append_finished`\nrequires every child and delay to be awaited.",
         "operationId": "execution_repair",
         "parameters": [
           {

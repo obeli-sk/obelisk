@@ -19,8 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `advance`, so a repair can append history events, create children and schedules, respond to
   delays and stubs, and finish the execution. All writes are validated before any is applied.
   Components come from the active deployment. Return values must match the function's return
-  type, and finishing requires every child execution and delay to be awaited; otherwise the
-  request fails with 422 or 409. A repaired child execution responds to its parent.
+  type. Join sets follow the runtime's rules: closing one takes a closing `JoinNext` per unawaited
+  member, the first of which cancels them, nothing else follows on that join set, and only the
+  last event may wait for a response. Finishing requires every child execution and delay to be
+  awaited; otherwise the request fails with 422 or 409. A repaired child execution responds to
+  its parent.
 
 ### Changed
 

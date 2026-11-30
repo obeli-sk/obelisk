@@ -3465,9 +3465,11 @@ struct RepairRequestSer {
 /// must target this execution (or stub its children), start at its next version, carry
 /// only history events, and create exactly the children and schedules their events
 /// request. Components are resolved from the active deployment, timestamps and
-/// backtraces are ignored. Stub responses and `append_finished` must match the
-/// function's return type, and `append_finished` requires every child and delay to be
-/// awaited.
+/// backtraces are ignored. Join sets follow the runtime's rules: a closing `JoinNext`
+/// per unawaited member, the first of which cancels them, nothing else on that join
+/// set afterwards, and only the last event may wait for a response. Stub responses and
+/// `append_finished` must match the function's return type, and `append_finished`
+/// requires every child and delay to be awaited.
 #[utoipa::path(
     put,
     path = "/v1/executions/{execution_id}/repair",
@@ -3515,9 +3517,9 @@ async fn execution_repair(
                     DbErrorWriteNonRetriable::VersionConflict { .. }
                     | DbErrorWriteNonRetriable::AlreadyFinished,
                 )) => StatusCode::CONFLICT,
-                RepairError::InvalidWrite { .. }
-                | RepairError::ReturnTypeMismatch(_)
-                | RepairError::OpenTracker(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                RepairError::InvalidWrite { .. } | RepairError::ReturnTypeMismatch(_) => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
                 RepairError::DbError(db_err) => {
                     return HttpResponse::from(ErrorWrapper(db_err, accept));
                 }

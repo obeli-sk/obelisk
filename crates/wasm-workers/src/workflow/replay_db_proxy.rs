@@ -34,11 +34,14 @@ pub(crate) struct InternalCapturedWrite {
 }
 
 impl InternalCapturedWrite {
-    /// A write with no join set cancellations and no logs.
-    pub(crate) fn new(write: CapturedDbWrite) -> Self {
+    /// A write without logs; `cancellations` are applied before it.
+    pub(crate) fn new(
+        write: CapturedDbWrite,
+        cancellations: Option<JoinSetCloseCancellations>,
+    ) -> Self {
         Self {
             write,
-            cancellations: None,
+            cancellations,
             logs: Vec::new(),
         }
     }

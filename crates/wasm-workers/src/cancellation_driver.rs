@@ -39,52 +39,8 @@ enum CloseStepError {
     Read(#[from] DbErrorRead),
     #[error(transparent)]
     Write(#[from] DbErrorWrite),
-    #[error(transparent)]
-    Reconstruct(#[from] ReconstructError),
-}
-
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum ReconstructError {
-    #[error(transparent)]
-    Read(#[from] DbErrorRead),
     #[error("open join-set reconstruction failed: {0}")]
     OpenTracker(#[from] JoinSetOpenTrackerError),
-}
-
-/// Join-set state rebuilt from the persisted log without running WASM.
-pub(crate) struct ReconstructedJoinSets {
-    /// Still-unawaited members per join set.
-    pub(crate) tracker: JoinSetOpenTracker,
-    /// Responses in cursor order.
-    pub(crate) responses: Vec<JoinSetResponseId>,
-}
-
-/// Rebuild open join sets from the log's history followed by `extra_history`.
-pub(crate) async fn reconstruct_join_sets(
-    conn: &dyn DbConnection,
-    log: &ExecutionLog,
-    extra_history: &[HistoryEvent],
-) -> Result<ReconstructedJoinSets, ReconstructError> {
-    let history: Vec<HistoryEvent> = log
-        .event_history()
-        .map(|(event, _version)| event)
-        .chain(extra_history.iter().cloned())
-        .collect();
-    let mut responses = Vec::with_capacity(log.responses.len());
-    let mut tracker_responses = Vec::with_capacity(log.responses.len());
-    for response in &log.responses {
-        let response_id = JoinSetResponseId::from(&response.event.event.event);
-        responses.push(response_id.clone());
-        tracker_responses.push((response.event.event.join_set_id.clone(), response_id));
-    }
-    // Resolve each child's component type (activity vs workflow) from its Created event.
-    let child_component_types = resolve_child_component_types(conn, &history).await?;
-    let tracker = JoinSetOpenTracker::reconstruct(history, tracker_responses, |child_id| {
-        *child_component_types
-            .get(child_id)
-            .expect("every open child was resolved above")
-    })?;
-    Ok(ReconstructedJoinSets { tracker, responses })
 }
 
 pub struct CancellationDriver;
@@ -212,9 +168,28 @@ async fn close_workflow_step(
     now: Timestamp,
     cancellation_requested_inflight: &mut HashSet<ExecutionIdDerived>,
 ) -> Result<(), CloseStepError> {
-    let ReconstructedJoinSets { tracker, responses } =
-        reconstruct_join_sets(conn, log, &[]).await?;
-    let responded: HashSet<JoinSetResponseId> = responses.into_iter().collect();
+    // Responses in cursor order, plus the set of children/delays that have one.
+    let mut responses = Vec::with_capacity(log.responses.len());
+    let mut responded: HashSet<JoinSetResponseId> = HashSet::with_capacity(log.responses.len());
+    for response in &log.responses {
+        let join_set_id = response.event.event.join_set_id.clone();
+        let response_id = JoinSetResponseId::from(&response.event.event.event);
+        responded.insert(response_id.clone());
+        responses.push((join_set_id, response_id));
+    }
+
+    // Resolve each child's component type (activity vs workflow) from its Created event.
+    let child_component_types = resolve_child_component_types(conn, log).await?;
+
+    let tracker = JoinSetOpenTracker::reconstruct(
+        log.event_history().map(|(event, _version)| event),
+        responses,
+        |child_id| {
+            *child_component_types
+                .get(child_id)
+                .expect("every open child was resolved above")
+        },
+    )?;
 
     let mut unresponded = Vec::new();
     for members in tracker.open_join_sets().values() {
@@ -281,12 +256,12 @@ fn build_closing_join_nexts(tracker: &JoinSetOpenTracker, now: Timestamp) -> Vec
     reqs
 }
 
-async fn resolve_child_component_types(
+pub(crate) async fn resolve_child_component_types(
     conn: &dyn DbConnection,
-    history: &[HistoryEvent],
+    log: &ExecutionLog,
 ) -> Result<HashMap<ExecutionIdDerived, ComponentType>, DbErrorRead> {
     let mut types = HashMap::new();
-    for event in history {
+    for (event, _version) in log.event_history() {
         if let HistoryEvent::JoinSetRequest {
             request:
                 JoinSetRequest::ChildExecutionRequest {
@@ -295,7 +270,7 @@ async fn resolve_child_component_types(
                     ..
                 },
             ..
-        } = event
+        } = &event
             && !types.contains_key(child_execution_id)
         {
             let create_req = conn
