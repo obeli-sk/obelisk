@@ -256,7 +256,7 @@ fn build_closing_join_nexts(tracker: &JoinSetOpenTracker, now: Timestamp) -> Vec
     reqs
 }
 
-async fn resolve_child_component_types(
+pub(crate) async fn resolve_child_component_types(
     conn: &dyn DbConnection,
     log: &ExecutionLog,
 ) -> Result<HashMap<ExecutionIdDerived, ComponentType>, DbErrorRead> {

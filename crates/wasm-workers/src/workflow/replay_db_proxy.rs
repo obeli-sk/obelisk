@@ -33,6 +33,20 @@ pub(crate) struct InternalCapturedWrite {
     pub(crate) logs: Vec<LogInfoAppendRow>,
 }
 
+impl InternalCapturedWrite {
+    /// A write without logs; `cancellations` are applied before it.
+    pub(crate) fn new(
+        write: CapturedDbWrite,
+        cancellations: Option<JoinSetCloseCancellations>,
+    ) -> Self {
+        Self {
+            write,
+            cancellations,
+            logs: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 impl InternalCapturedWrite {
     pub(crate) fn new_for_test(write: CapturedDbWrite, logs: Vec<LogInfoAppendRow>) -> Self {

@@ -4,8 +4,8 @@ use crate::js_imports::{BuiltinModule, js_component_imports};
 use crate::workflow::replay_advance::AdvanceResponse;
 use crate::workflow::workflow_js_worker::WorkflowJsWorker;
 use crate::workflow::workflow_worker::{
-    AdvanceError, BacktraceCapture, MeasuredReplayResponse, ReplayAdvanceable, ReplayError,
-    WorkflowWorker,
+    AdvanceError, BacktraceCapture, MeasuredReplayResponse, RepairError, ReplayAdvanceable,
+    ReplayError, WorkflowWorker,
 };
 use concepts::ComponentId;
 use concepts::ComponentType;
@@ -73,6 +73,17 @@ impl ReplayWorker {
         match self {
             Self::Wasm(worker) => worker.persist_backtraces(execution_id).await,
             Self::Js(worker) => worker.persist_backtraces(execution_id).await,
+        }
+    }
+
+    pub async fn repair(
+        &self,
+        execution_id: ExecutionId,
+        writes: Vec<concepts::storage::CapturedDbWrite>,
+    ) -> Result<(), RepairError> {
+        match self {
+            Self::Wasm(worker) => worker.repair(execution_id, writes).await,
+            Self::Js(worker) => worker.repair(execution_id, writes).await,
         }
     }
 

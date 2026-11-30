@@ -140,6 +140,7 @@ async fn until_terminated<T>(
         execution_submit_post,
         execution_replay,
         execution_advance,
+        execution_repair,
         execution_persist_backtraces,
         execution_upgrade,
         backtrace::execution_backtrace,
@@ -188,6 +189,7 @@ async fn until_terminated<T>(
         RetVal,
         ReplayResponseSer,
         AdvanceRequestSer,
+        RepairRequestSer,
         AdvanceResponseSer,
         PersistBacktracesResponseSer,
         ExecutionSubmitPayload,
@@ -364,6 +366,10 @@ fn v1_router(max_transport_message_size_bytes: usize) -> Router<Arc<WebApiState>
         .route(
             "/executions/{execution-id}/replay",
             routing::put(execution_replay),
+        )
+        .route(
+            "/executions/{execution-id}/repair",
+            routing::put(execution_repair),
         )
         .route(
             "/executions/{execution-id}/advance",
@@ -3445,6 +3451,86 @@ async fn execution_replay(
         StatusCode::OK
     };
     Ok(pretty_json_response(status, &ser))
+}
+
+#[derive(Deserialize, ToSchema)]
+struct RepairRequestSer {
+    /// Writes to apply, in the shape returned by replay and accepted by advance.
+    captured_writes: Vec<CapturedWriteSer>,
+}
+
+/// Apply operator-supplied writes to a workflow without replaying it.
+///
+/// Writes use the same shape as advance and are validated before any is applied: they
+/// must target this execution (or stub its children), start at its next version, carry
+/// only history events, and create exactly the children and schedules their events
+/// request. Components are resolved from the active deployment, timestamps and
+/// backtraces are ignored. Join sets follow the runtime's rules: a closing `JoinNext`
+/// per unawaited member, the first of which cancels them, nothing else on that join
+/// set afterwards, and only the last event may wait for a response. Stub responses and
+/// `append_finished` must match the function's return type, and `append_finished`
+/// requires every child and delay to be awaited.
+#[utoipa::path(
+    put,
+    path = "/v1/executions/{execution_id}/repair",
+    tag = "executions",
+    params(("execution_id" = String, Path, description = "Workflow execution ID to repair")),
+    request_body = RepairRequestSer,
+    responses(
+        (status = 204, description = "Writes committed"),
+        (status = 400, description = "No writes"),
+        (status = 404, description = "Execution or workflow not found"),
+        (status = 409, description = "Version mismatch, execution finished or cancelling, or unawaited join set members"),
+        (status = 422, description = "Invalid write or return value type mismatch")
+    )
+)]
+#[instrument(skip_all, fields(execution_id))]
+async fn execution_repair(
+    Path(execution_id): Path<ExecutionId>,
+    state: State<Arc<WebApiState>>,
+    accept: AcceptHeader,
+    Json(payload): Json<RepairRequestSer>,
+) -> Result<StatusCode, HttpResponse> {
+    use wasm_workers::workflow::workflow_worker::RepairError;
+    let writes = payload
+        .captured_writes
+        .into_iter()
+        .map(concepts::storage::CapturedDbWrite::try_from)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|message| HttpResponse {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message,
+            accept,
+        })?;
+    let replay_worker = get_replay_target(&state, &execution_id, accept).await?;
+    replay_worker
+        .repair(execution_id, writes)
+        .await
+        .map_err(|err| {
+            let message = err.to_string();
+            let status = match err {
+                RepairError::NoWrites => StatusCode::BAD_REQUEST,
+                RepairError::VersionMismatch { .. }
+                | RepairError::IllegalState(_)
+                | RepairError::Unawaited(_)
+                | RepairError::DbError(DbErrorWrite::NonRetriable(
+                    DbErrorWriteNonRetriable::VersionConflict { .. }
+                    | DbErrorWriteNonRetriable::AlreadyFinished,
+                )) => StatusCode::CONFLICT,
+                RepairError::InvalidWrite { .. } | RepairError::ReturnTypeMismatch(_) => {
+                    StatusCode::UNPROCESSABLE_ENTITY
+                }
+                RepairError::DbError(db_err) => {
+                    return HttpResponse::from(ErrorWrapper(db_err, accept));
+                }
+            };
+            HttpResponse {
+                status,
+                message,
+                accept,
+            }
+        })?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Advance a paused execution by applying captured writes from a prior replay; set `persist_backtrace` to persist fresh backtraces.

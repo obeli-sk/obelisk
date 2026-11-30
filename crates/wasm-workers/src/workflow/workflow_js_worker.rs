@@ -5,7 +5,9 @@
 //! into calls to the Boa component, deserializing the JSON-encoded ok string as the configured type.
 
 use super::workflow_runtime::{RuntimePrepareError, WorkflowInvocation, WorkflowRuntime};
-use super::workflow_worker::{BacktraceCapture, WorkflowWorker, WorkflowWorkerCompiled};
+use super::workflow_worker::{
+    BacktraceCapture, RepairError, WorkflowWorker, WorkflowWorkerCompiled,
+};
 use super::workflow_worker::{CallFuncResult, RunError};
 use crate::activity::cancel_registry::CancelRegistry;
 use crate::component_logger::LogStrageConfig;
@@ -557,6 +559,16 @@ impl WorkflowJsWorker {
             already_finished_result,
             measurements,
         )
+    }
+
+    pub async fn repair(
+        &self,
+        execution_id: ExecutionId,
+        writes: Vec<concepts::storage::CapturedDbWrite>,
+    ) -> Result<(), RepairError> {
+        self.inner
+            .repair_with_exports(&self.user_exports_noext, execution_id, writes)
+            .await
     }
 
     /// Advance a paused JS workflow by one interrupt boundary.

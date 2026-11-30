@@ -231,6 +231,27 @@ impl SupportedFunctionReturnValue {
             .map_err(ResultParsingError::ResultParsingErrorFromVal)
     }
 
+    /// Whether this value can be returned by a function with `return_type`.
+    #[must_use]
+    pub fn conforms_to(&self, return_type: &ReturnType) -> bool {
+        let ReturnType::Extendable(ReturnTypeExtendable {
+            type_wrapper_tl: TypeWrapperTopLevel { ok, err },
+            ..
+        }) = return_type
+        else {
+            return false;
+        };
+        // `WastValWithType` deserialization already checked each value against its own type.
+        let matches = |expected: &Option<Box<TypeWrapper>>, actual: &Option<WastValWithType>| {
+            expected.as_deref() == actual.as_ref().map(|actual| &actual.r#type)
+        };
+        match self {
+            SupportedFunctionReturnValue::Ok(value) => matches(ok, value),
+            SupportedFunctionReturnValue::Err(value) => matches(err, value),
+            SupportedFunctionReturnValue::ExecutionFailure(_) => true,
+        }
+    }
+
     /// Convert an already type-checked value to suppoprted return value.
     /// Return error if the type does not conform to `TypeWrapperTopLevel`.
     #[expect(clippy::result_unit_err)]
