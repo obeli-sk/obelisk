@@ -8146,8 +8146,9 @@ mod tests {
     #[rstest]
     #[tokio::test]
     async fn server_verify(
-        #[values("server-testing-wasm.toml", "server-testing-wasm-postgres.toml")]
-        server_toml: &'static str,
+        #[values(None, Some("server-testing-wasm-postgres.toml"))] server_toml: Option<
+            &'static str,
+        >,
         #[values(
             "deployment-testing-wasm-local.toml",
             "deployment-testing-wasm-oci.toml"
@@ -8159,9 +8160,12 @@ mod tests {
         let workspace = get_workspace_dir();
         let project_dirs = crate::project_dirs();
         let base_dirs = BaseDirs::new();
-        let config_holder =
-            ConfigHolder::new(project_dirs, base_dirs, Some(workspace.join(server_toml)))?
-                .with_app_source(Some(workspace.join("app-testing-wasm.toml")))?;
+        let config_holder = ConfigHolder::new(
+            project_dirs,
+            base_dirs,
+            server_toml.map(|f| workspace.join(f)),
+        )?
+        .with_app_source(Some(workspace.join("app-testing-wasm.toml")))?;
         let mut config = config_holder.load_config()?;
         let app = config_holder.load_app_config()?;
         config.secrets = app.secrets;
