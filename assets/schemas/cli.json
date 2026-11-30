@@ -15,7 +15,7 @@
       "options": [
         {
           "name": "--json",
-          "help": "Print machine-readable JSON instead of human-readable output"
+          "help": "Print machine-readable JSON instead of human-readable output (unstable: mirrors control-plane responses, which may change independently of the CLI version)"
         },
         {
           "name": "--verbose",

@@ -1864,7 +1864,7 @@ pub(crate) fn non_empty_env(name: &str) -> Option<String> {
 
 #[derive(Debug, clap::Args)]
 pub(crate) struct CloudArgs {
-    /// Print machine-readable JSON instead of human-readable output.
+    /// Print machine-readable JSON instead of human-readable output (unstable: mirrors control-plane responses, which may change independently of the CLI version).
     #[arg(long, global = true)]
     pub(crate) json: bool,
     /// Show detailed metadata, HTTP requests, and response statuses on stderr.
