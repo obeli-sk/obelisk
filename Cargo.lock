@@ -4032,6 +4032,7 @@ dependencies = [
  "test-programs-serde-workflow-builder",
  "test-programs-sleep-activity-builder",
  "test-programs-sleep-workflow-builder",
+ "test-programs-stream-webhook-builder",
  "test-programs-stub-activity-builder",
  "test-programs-stub-workflow-builder",
  "test-programs-wasip3-activity-builder",
@@ -6179,6 +6180,20 @@ dependencies = [
 
 [[package]]
 name = "test-programs-sleep-workflow-builder"
+version = "0.43.0-rc.20"
+dependencies = [
+ "obelisk-component-builder",
+]
+
+[[package]]
+name = "test-programs-stream-webhook"
+version = "0.43.0-rc.20"
+dependencies = [
+ "wstd",
+]
+
+[[package]]
+name = "test-programs-stream-webhook-builder"
 version = "0.43.0-rc.20"
 dependencies = [
  "obelisk-component-builder",

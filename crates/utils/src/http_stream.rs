@@ -9,15 +9,22 @@ use std::{
 };
 use tokio::sync::watch;
 
-pub struct LimitedBody<B> {
+/// Limits how long a response body may stream.
+///
+/// By default an expired body ends cleanly, for streams whose limit is part of their contract.
+/// [`LimitedBody::aborting`] instead fails the body, so hyper aborts the connection rather than
+/// sending a response shorter than its `Content-Length`.
+pub struct LimitedBody<B: Body> {
     body: Option<B>,
     deadline: Timestamp,
     clock: Box<dyn ClockFn>,
     timer: Pin<Box<tokio::time::Sleep>>,
     expired: Option<watch::Sender<()>>,
+    abort_error: Option<B::Error>,
+    aborting: bool,
 }
 
-impl<B> LimitedBody<B> {
+impl<B: Body> LimitedBody<B> {
     pub fn new(
         body: B,
         duration: Duration,
@@ -30,9 +37,22 @@ impl<B> LimitedBody<B> {
             clock,
             timer: Box::pin(tokio::time::sleep(duration.min(Duration::from_secs(1)))),
             expired,
+            abort_error: None,
+            aborting: false,
         }
     }
+
+    /// On expiry, fail the body with `error` instead of ending it. The inner size hint is kept.
+    #[must_use]
+    pub fn aborting(mut self, error: B::Error) -> Self {
+        self.abort_error = Some(error);
+        self.aborting = true;
+        self
+    }
 }
+
+// `abort_error` is only moved out, never pinned.
+impl<B: Body + Unpin> Unpin for LimitedBody<B> {}
 
 impl<B: Body + Unpin> Body for LimitedBody<B> {
     type Data = B::Data;
@@ -53,7 +73,7 @@ impl<B: Body + Unpin> Body for LimitedBody<B> {
             if let Some(expired) = self.expired.take() {
                 let _ = expired.send(());
             }
-            return Poll::Ready(None);
+            return Poll::Ready(self.abort_error.take().map(Err));
         }
         if self.timer.as_mut().poll(cx).is_ready() {
             // Monotonic clocks stop during suspension; recheck wall time at least once a second.
@@ -76,10 +96,10 @@ impl<B: Body + Unpin> Body for LimitedBody<B> {
     }
 
     fn size_hint(&self) -> SizeHint {
-        if self.is_end_stream() {
-            SizeHint::with_exact(0)
-        } else {
-            SizeHint::default()
+        match &self.body {
+            Some(body) if self.aborting => body.size_hint(),
+            _ if self.is_end_stream() => SizeHint::with_exact(0),
+            _ => SizeHint::default(),
         }
     }
 }
@@ -182,5 +202,50 @@ mod tests {
         );
         expiry.changed().await.unwrap();
         assert!(dropped.load(Ordering::Relaxed));
+    }
+
+    #[tokio::test]
+    async fn aborting_stream_limit_fails_body_and_keeps_size_hint() {
+        struct SizedBody(TestBody);
+        impl Body for SizedBody {
+            type Data = Bytes;
+            type Error = &'static str;
+            fn poll_frame(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+                Pin::new(&mut self.0)
+                    .poll_frame(cx)
+                    .map(|frame| frame.map(|frame| frame.map_err(|never| match never {})))
+            }
+            fn size_hint(&self) -> SizeHint {
+                SizeHint::with_exact(10)
+            }
+        }
+        let clock = SimClock::default();
+        let (_sender, frames) = mpsc::unbounded_channel();
+        let dropped = Arc::new(AtomicBool::new(false));
+        let (expired, mut expiry) = watch::channel(());
+        let mut body = LimitedBody::new(
+            SizedBody(TestBody {
+                frames,
+                dropped: dropped.clone(),
+            }),
+            Duration::from_secs(600),
+            clock.clone_box(),
+            Some(expired),
+        )
+        .aborting("expired");
+        assert_eq!(body.size_hint().exact(), Some(10));
+        clock.move_time_forward(Duration::from_secs(601));
+        let frame = poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;
+        assert!(matches!(frame, Some(Err("expired"))));
+        expiry.changed().await.unwrap();
+        assert!(dropped.load(Ordering::Relaxed));
+        assert!(
+            poll_fn(|cx| Pin::new(&mut body).poll_frame(cx))
+                .await
+                .is_none()
+        );
     }
 }

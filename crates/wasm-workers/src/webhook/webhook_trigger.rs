@@ -2646,7 +2646,6 @@ impl RequestHandler {
         req: hyper::Request<hyper::body::Incoming>,
         wasm_cell: Option<Arc<tokio::sync::Semaphore>>,
     ) -> Result<hyper::Response<HyperOutgoingBody>, hyper::Error> {
-        use hyper::body::Body as _;
         let max_stream_duration = self.max_stream_duration;
         let (stream_expired_sender, stream_expired) = watch::channel(());
         let deadline = tokio::time::Instant::now() + self.request_timeout;
@@ -2662,20 +2661,35 @@ impl RequestHandler {
         db_pool.durable_barrier().await;
         match res {
             Ok(mut response) => {
-                if response.body().size_hint().exact().is_none() {
-                    // A truncated Content-Length would turn the clean end into a protocol error.
+                // An unparsable length would be rejected by hyper; drop it and stream chunked.
+                let invalid_length = response
+                    .headers()
+                    .get(hyper::header::CONTENT_LENGTH)
+                    .is_some_and(|value| {
+                        value
+                            .to_str()
+                            .ok()
+                            .and_then(|value| value.parse::<u64>().ok())
+                            .is_none()
+                    });
+                if invalid_length {
                     response.headers_mut().remove(hyper::header::CONTENT_LENGTH);
-                    Ok(response.map(|body| {
-                        UnsyncBoxBody::new(utils::http_stream::LimitedBody::new(
-                            body,
-                            max_stream_duration,
-                            Box::new(concepts::time::Now),
-                            Some(stream_expired_sender),
-                        ))
-                    }))
-                } else {
-                    Ok(response)
                 }
+                Ok(response.map(|body| {
+                    // An expired stream is a truncated response: fail the body so hyper aborts
+                    // the connection (HTTP/1.1 without the final chunk, HTTP/2 with a reset)
+                    // instead of ending it like a complete one.
+                    let body = utils::http_stream::LimitedBody::new(
+                        body,
+                        max_stream_duration,
+                        Box::new(concepts::time::Now),
+                        Some(stream_expired_sender),
+                    )
+                    .aborting(wasmtime_wasi_http::Error::InternalError(Some(
+                        "response stream duration limit exceeded".to_string(),
+                    )));
+                    UnsyncBoxBody::new(body)
+                }))
             }
             Err(err) => {
                 debug!("{err:?}");
@@ -3365,11 +3379,25 @@ pub(crate) mod tests {
         .await;
     }
 
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum WasmStreamEnd {
+        Complete,
+        Limited,
+        /// The response declares a `Content-Length` it never reaches.
+        LimitedSized,
+    }
+
     #[rstest::rstest]
-    #[case::complete(false)]
-    #[case::limited(true)]
     #[tokio::test]
-    async fn wasip3_webhook_streams_response_body(#[case] limited: bool) {
+    async fn wasm_webhook_streams_response_body(
+        #[values(
+            WasmStreamEnd::Complete,
+            WasmStreamEnd::Limited,
+            WasmStreamEnd::LimitedSized
+        )]
+        end: WasmStreamEnd,
+        #[values(false, true)] p3: bool,
+    ) {
         use crate::http_hooks::ConfigSectionHint;
         use crate::testing_fn_registry::TestingFnRegistry;
         use crate::webhook::webhook_trigger::{
@@ -3401,7 +3429,11 @@ pub(crate) mod tests {
         }
 
         test_utils::set_up();
-        let wasm_file = test_programs_wasip3_webhook_builder::TEST_PROGRAMS_WASIP3_WEBHOOK;
+        let wasm_file = if p3 {
+            test_programs_wasip3_webhook_builder::TEST_PROGRAMS_WASIP3_WEBHOOK
+        } else {
+            test_programs_stream_webhook_builder::TEST_PROGRAMS_STREAM_WEBHOOK
+        };
         let engine = Engines::get_webhook_engine(EngineConfig::on_demand_testing()).unwrap();
         let fn_registry = TestingFnRegistry::new_from_components(vec![]);
         let instance = WebhookEndpointCompiled::new(
@@ -3438,7 +3470,9 @@ pub(crate) mod tests {
         .link(&engine, fn_registry.as_ref())
         .unwrap();
         let mut router = MethodAwareRouter::default();
-        router.add(Some(Method::POST), "/echo", instance);
+        router.add(Some(Method::POST), "/echo", instance.clone());
+        router.add(Some(Method::POST), "/sized-echo", instance);
+        let limited = end != WasmStreamEnd::Complete;
         let (_guard, db_pool, db_close) = db_tests::Database::Sqlite.set_up().await;
         let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server_addr = tcp_listener.local_addr().unwrap();
@@ -3458,6 +3492,7 @@ pub(crate) mod tests {
             persist_on_outbound_http: false,
         }));
         let (log_sender, _log_receiver) = mpsc::channel(1);
+        let webhook_tasks = tokio_util::task::TaskTracker::new();
         let server = tokio::spawn(webhook_trigger::server(
             "test".to_string(),
             tcp_listener,
@@ -3471,14 +3506,22 @@ pub(crate) mod tests {
             server_termination_watcher,
             utils::http_activity::HttpActivity::default(),
             None,
-            tokio_util::task::TaskTracker::new(),
+            webhook_tasks.clone(),
         ));
 
         let mut stream = TcpStream::connect(server_addr).await.unwrap();
+        let path = if end == WasmStreamEnd::LimitedSized {
+            "/sized-echo"
+        } else {
+            "/echo"
+        };
         stream
             .write_all(
-                b"POST /echo HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n\
-                  b\r\nfirst-chunk\r\n",
+                format!(
+                    "POST {path} HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n\
+                     b\r\nfirst-chunk\r\n"
+                )
+                .as_bytes(),
             )
             .await
             .unwrap();
@@ -3486,13 +3529,46 @@ pub(crate) mod tests {
         // The request body is still open, so a buffering server cannot answer yet.
         read_until(&mut stream, &mut received, "first-chunk").await;
         assert!(String::from_utf8_lossy(&received).starts_with("HTTP/1.1 200"));
-        if !limited {
-            stream
-                .write_all(b"c\r\nsecond-chunk\r\n0\r\n\r\n")
+        if limited {
+            let declares_length = String::from_utf8_lossy(&received)
+                .to_lowercase()
+                .contains("content-length: 1000\r\n");
+            assert_eq!(declares_length, end == WasmStreamEnd::LimitedSized);
+            // An expired stream is truncated, so the connection is aborted.
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let mut buf = [0; 1024];
+                    match stream.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => received.extend_from_slice(&buf[..n]),
+                    }
+                }
+            })
+            .await
+            .expect("connection must be aborted when the stream limit expires");
+            let body_start = received.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+            if declares_length {
+                assert!(received.len() - body_start < 1000);
+            } else {
+                assert!(
+                    !received.ends_with(b"\r\n0\r\n\r\n"),
+                    "a truncated chunked body must not carry the final chunk"
+                );
+            }
+            // The guest stops and its execution closes.
+            webhook_tasks.close();
+            tokio::time::timeout(Duration::from_secs(10), webhook_tasks.wait())
                 .await
-                .unwrap();
-            read_until(&mut stream, &mut received, "second-chunk").await;
+                .expect("the webhook task must end when the stream limit expires");
+            server.abort();
+            db_close.close().await;
+            return;
         }
+        stream
+            .write_all(b"c\r\nsecond-chunk\r\n0\r\n\r\n")
+            .await
+            .unwrap();
+        read_until(&mut stream, &mut received, "second-chunk").await;
         read_until(&mut stream, &mut received, "\r\n0\r\n\r\n").await;
 
         server.abort();
@@ -5451,9 +5527,10 @@ pub(crate) mod tests {
         #[case::v8_silent(WebhookJsRuntime::V8, false)]
         #[case::v8_active(WebhookJsRuntime::V8, true)]
         #[tokio::test]
-        async fn webhook_stream_limit_ends_cleanly_and_finishes_execution(
+        async fn webhook_stream_limit_aborts_and_finishes_execution(
             #[case] runtime: WebhookJsRuntime,
             #[case] active: bool,
+            #[values(false, true)] declared_length: bool,
         ) {
             use crate::v8_executor::{V8Cell, V8Executor, V8ExecutorConfig, V8Workload};
             use concepts::storage::DbPoolCloseable as _;
@@ -5475,7 +5552,9 @@ pub(crate) mod tests {
                             }}
                         }},
                     }});
-                    return new Response(stream, {{ headers: {{ 'x-execution-id': executionIdCurrent(), 'content-length': '9999999' }} }});
+                    const headers = {{ 'x-execution-id': executionIdCurrent() }};
+                    if ({declared_length}) headers['content-length'] = '9999999';
+                    return new Response(stream, {{ headers }});
                 }}
             ",
                 if active { 20 } else { 60000 }
@@ -5499,18 +5578,20 @@ pub(crate) mod tests {
             let client = reqwest::Client::new();
             let mut response = client.get(format!("http://{addr}/")).send().await.unwrap();
             assert_eq!(response.status(), reqwest::StatusCode::OK);
-            assert!(!response.headers().contains_key("content-length"));
+            assert_eq!(
+                response.headers().get("content-length").is_some(),
+                declared_length
+            );
             let execution_id: concepts::ExecutionId = response.headers()["x-execution-id"]
                 .to_str()
                 .unwrap()
                 .parse()
                 .unwrap();
             assert_eq!(response.chunk().await.unwrap().unwrap(), "first\n");
-            let rest = tokio::time::timeout(Duration::from_secs(5), response.bytes())
+            tokio::time::timeout(Duration::from_secs(5), response.bytes())
                 .await
                 .unwrap()
-                .expect("expiry must be a clean end of stream");
-            assert_eq!(!rest.is_empty(), active);
+                .expect_err("an expired stream must not look complete");
             if runtime == WebhookJsRuntime::V8 {
                 drop(
                     tokio::time::timeout(
@@ -5547,9 +5628,7 @@ pub(crate) mod tests {
                 .send()
                 .await
                 .unwrap();
-            if runtime == WebhookJsRuntime::V8 {
-                assert_eq!(finite.headers()["content-length"], "8");
-            }
+            assert_eq!(finite.headers()["content-length"], "8");
             assert_eq!(finite.text().await.unwrap(), "buffered");
             drop(conn);
             guard.server_termination_sender.send(()).unwrap();
