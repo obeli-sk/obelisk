@@ -2805,9 +2805,15 @@ impl RequestHandler {
             );
             if found_instance.js_runtime == WebhookJsRuntime::V8 {
                 let ctx = store.into_data();
+                let route_params = instance_match
+                    .params()
+                    .iter()
+                    .map(|(key, val)| (key.to_owned(), val.to_owned()))
+                    .collect();
                 return handle_native_v8_request(
                     req,
                     ctx,
+                    route_params,
                     found_instance.config.clone(),
                     instance_match
                         .handler()
@@ -2989,6 +2995,7 @@ impl RequestHandler {
 async fn handle_native_v8_request(
     req: hyper::Request<hyper::body::Incoming>,
     mut ctx: WebhookEndpointCtx,
+    route_params: Vec<(String, String)>,
     config: Arc<WebhookEndpointConfig>,
     imports: Arc<NativeV8Imports>,
     admission: crate::v8_executor::V8Admission,
@@ -3045,6 +3052,7 @@ async fn handle_native_v8_request(
     );
     ctx.http_hooks.http_policy = http_policy;
     env.extend(placeholders);
+    env.extend(route_params);
     let mut connection_drop_watcher = ctx.connection_drop_watcher.clone();
     let mut server_termination_watcher = ctx.server_termination_watcher.clone();
     let clock_fn = ctx.clock_fn.clone_box();
@@ -4575,13 +4583,14 @@ pub(crate) mod tests {
             SocketAddr,
             WatchGuard,
         ) {
-            start_js_webhook_server_with_runtime_and_env(source, runtime, Arc::from([])).await
+            start_js_webhook_server_with_runtime_and_env(source, runtime, Arc::from([]), "").await
         }
 
         async fn start_js_webhook_server_with_runtime_and_env(
             source: &str,
             runtime: WebhookJsRuntime,
             env_vars: Arc<[crate::envvar::EnvVar]>,
+            route: &str,
         ) -> (
             tokio::task::JoinSet<Result<(), WebhookServerError>>,
             SocketAddr,
@@ -4634,7 +4643,7 @@ pub(crate) mod tests {
                 .link(&engine, fn_registry.as_ref())
                 .unwrap();
                 let mut router = MethodAwareRouter::default();
-                router.add(None, "", instance);
+                router.add(None, route, instance);
                 router
             };
             let tcp_listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
@@ -6351,6 +6360,7 @@ pub(crate) mod tests {
                 export default function handle(request) {
                     return Response.json({
                         configured: process.env["WEBHOOK_TEST_ENV"],
+                        routeParam: process.env["item-id"],
                         missingIsUndefined: process.env["MISSING_VAR"] === undefined,
                         legacySourceIsUndefined: process.env["__OBELISK_JS_SOURCE__"] === undefined,
                         legacyFileNameIsUndefined: process.env["__OBELISK_JS_FILE_NAME__"] === undefined,
@@ -6363,9 +6373,14 @@ pub(crate) mod tests {
                     val: "configured-value".to_string(),
                 }]);
                 let (_server, server_addr, _termination_sender) =
-                    start_js_webhook_server_with_runtime_and_env(js_source, runtime, env_vars)
-                        .await;
-                let resp = reqwest::get(format!("http://{server_addr}/"))
+                    start_js_webhook_server_with_runtime_and_env(
+                        js_source,
+                        runtime,
+                        env_vars,
+                        "/items/:item-id",
+                    )
+                    .await;
+                let resp = reqwest::get(format!("http://{server_addr}/items/42"))
                     .await
                     .unwrap();
                 assert_eq!(resp.status().as_u16(), 200);
@@ -6374,6 +6389,7 @@ pub(crate) mod tests {
                     body,
                     serde_json::json!({
                         "configured": "configured-value",
+                        "routeParam": "42",
                         "missingIsUndefined": true,
                         "legacySourceIsUndefined": true,
                         "legacyFileNameIsUndefined": true,
