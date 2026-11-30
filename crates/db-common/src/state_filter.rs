@@ -2,6 +2,7 @@
 //! so that `list_executions` filtering stays consistent with the deployment summary
 //! buckets in both implementations.
 
+use concepts::ComponentType;
 use concepts::storage::{
     ExecutionStateFilter, LIFECYCLE_ACTIVE, LIFECYCLE_CANCELLING, LIFECYCLE_PAUSED,
     RESULT_KIND_JSON_ERROR, RESULT_KIND_JSON_OK, STATE_BLOCKED_BY_JOIN_SET, STATE_FINISHED,
@@ -65,4 +66,40 @@ pub fn state_filters_now(filters: &[ExecutionStateFilter]) -> Option<Timestamp> 
         }
         _ => None,
     })
+}
+
+/// Unfinished execution of `t` whose component is not part of the active deployment.
+/// Matches nothing while no deployment is active.
+#[must_use]
+pub fn outdated_predicate(t: &str) -> String {
+    format!(
+        "({t}.state <> '{STATE_FINISHED}' AND EXISTS (SELECT 1 FROM t_deployment ad \
+        WHERE ad.status = 'active' AND NOT EXISTS (SELECT 1 FROM t_deployment_component adc \
+        WHERE adc.deployment_id = ad.deployment_id AND adc.component_digest = {t}.component_id_input_digest)))"
+    )
+}
+
+/// Unfinished execution of `t` that auto-upgrade polling skips: its upgrade to a component of
+/// the active deployment failed.
+#[must_use]
+pub fn upgrade_failed_predicate(t: &str) -> String {
+    format!(
+        "({t}.state <> '{STATE_FINISHED}' AND {t}.incompatible_digest IS NOT NULL AND EXISTS \
+        (SELECT 1 FROM t_deployment ad JOIN t_deployment_component adc ON adc.deployment_id = ad.deployment_id \
+        WHERE ad.status = 'active' AND adc.component_digest = {t}.incompatible_digest))"
+    )
+}
+
+/// `NOT IN` condition excluding the given component types, `None` when empty.
+#[must_use]
+pub fn exclude_component_types_sql(t: &str, types: &[ComponentType]) -> Option<String> {
+    if types.is_empty() {
+        return None;
+    }
+    let list = types
+        .iter()
+        .map(|ty| format!("'{ty}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(format!("{t}.component_type NOT IN ({list})"))
 }

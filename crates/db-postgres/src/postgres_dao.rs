@@ -1650,6 +1650,17 @@ async fn list_executions(
         let placeholder = qb.add_param(deployment_id.to_string());
         qb.add_where(format!("deployment_id = {placeholder}"));
     }
+    if let Some(exclude) =
+        db_common::exclude_component_types_sql("t_state", &filter.exclude_component_types)
+    {
+        qb.add_where(exclude);
+    }
+    if filter.outdated {
+        qb.add_where(db_common::outdated_predicate("t_state"));
+    }
+    if filter.upgrade_failed {
+        qb.add_where(db_common::upgrade_failed_predicate("t_state"));
+    }
     if !filter.state_filters.is_empty() {
         let now_placeholder = state_filters_now(&filter.state_filters)
             .map(|now| qb.add_param(now))
@@ -2119,6 +2130,17 @@ async fn list_deployment_states(
         } else {
             " AND s.is_top_level = true"
         };
+        // Outdated executions belong to older deployments, so they are counted outside the join.
+        let active_deployment_count = |predicate: &str| {
+            let top_level = if include_derived {
+                ""
+            } else {
+                " AND o.is_top_level = true"
+            };
+            format!(
+                "CASE WHEN d.status = 'active' THEN (SELECT COUNT(*) FROM t_state o WHERE {predicate}{top_level}) ELSE 0 END"
+            )
+        };
         (
             format!(
                 "
@@ -2156,7 +2178,13 @@ async fn list_deployment_states(
                 WHERE s.state = '{STATE_FINISHED}'
                   AND s.result_kind IS NOT NULL
                   AND s.result_kind NOT IN ('{RESULT_KIND_JSON_OK}'::jsonb, '{RESULT_KIND_JSON_ERROR}'::jsonb)
-            ) AS finished_execution_failure,"
+            ) AS finished_execution_failure,
+
+            {outdated} AS outdated,
+
+            {upgrade_failed} AS upgrade_failed,",
+                outdated = active_deployment_count(&db_common::outdated_predicate("o")),
+                upgrade_failed = active_deployment_count(&db_common::upgrade_failed_predicate("o")),
             ),
             format!(
                 "\n        LEFT JOIN t_state s ON s.deployment_id = d.deployment_id{join_top_level}"
@@ -2173,7 +2201,9 @@ async fn list_deployment_states(
             0::BIGINT AS cancelling,
             0::BIGINT AS finished_ok,
             0::BIGINT AS finished_error,
-            0::BIGINT AS finished_execution_failure,"
+            0::BIGINT AS finished_execution_failure,
+            0::BIGINT AS outdated,
+            0::BIGINT AS upgrade_failed,"
                 .to_string(),
             String::new(),
         )
@@ -2279,6 +2309,10 @@ async fn list_deployment_states(
                 "finished_execution_failure",
             )?)
             .expect("count is never negative"),
+            outdated: u32::try_from(get::<i64, _>(&row, "outdated")?)
+                .expect("count is never negative"),
+            upgrade_failed: u32::try_from(get::<i64, _>(&row, "upgrade_failed")?)
+                .expect("count is never negative"),
             deployment_toml: get::<Option<String>, _>(&row, "deployment_toml")?,
             created_at: get::<Timestamp, _>(&row, "created_at")?,
             updated_at: get::<Timestamp, _>(&row, "updated_at")?,

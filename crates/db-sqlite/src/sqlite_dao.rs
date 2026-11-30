@@ -2246,6 +2246,22 @@ impl SqlitePool {
             statement_mod.params.push((":deployment_id", deployment_id));
         }
 
+        if let Some(exclude) =
+            db_common::exclude_component_types_sql("t_state", &filter.exclude_component_types)
+        {
+            statement_mod.where_vec.push(exclude);
+        }
+        if filter.outdated {
+            statement_mod
+                .where_vec
+                .push(db_common::outdated_predicate("t_state"));
+        }
+        if filter.upgrade_failed {
+            statement_mod
+                .where_vec
+                .push(db_common::upgrade_failed_predicate("t_state"));
+        }
+
         let state_filter_now_temporary;
         if !filter.state_filters.is_empty() {
             let conditions: Vec<String> = filter
@@ -4048,6 +4064,23 @@ impl SqlitePool {
         };
         let include_execution_counts =
             matches!(execution_counts, DeploymentExecutionCounts::Count { .. });
+        let top_level_only = matches!(
+            execution_counts,
+            DeploymentExecutionCounts::Count {
+                include_derived: false
+            }
+        );
+        // Outdated executions belong to older deployments, so they are counted outside the join.
+        let active_deployment_count = |predicate: &str| {
+            let top_level = if top_level_only {
+                " AND o.is_top_level = true"
+            } else {
+                ""
+            };
+            format!(
+                "CASE WHEN d.status = 'active' THEN (SELECT COUNT(*) FROM t_state o WHERE {predicate}{top_level}) ELSE 0 END"
+            )
+        };
         // Without counts, skip the SUMs (and the `t_state` join feeding them) and report zeros.
         let count_cols = if include_execution_counts {
             format!(
@@ -4061,7 +4094,11 @@ impl SqlitePool {
             COALESCE(SUM(s.state = '{STATE_FINISHED}' AND s.result_kind = '{RESULT_KIND_JSON_OK}'), 0) AS finished_ok,
             COALESCE(SUM(s.state = '{STATE_FINISHED}' AND s.result_kind = '{RESULT_KIND_JSON_ERROR}'), 0) AS finished_error,
             COALESCE(SUM(s.state = '{STATE_FINISHED}' AND s.result_kind IS NOT NULL
-                AND s.result_kind NOT IN ('{RESULT_KIND_JSON_OK}', '{RESULT_KIND_JSON_ERROR}')), 0) AS finished_execution_failure,"
+                AND s.result_kind NOT IN ('{RESULT_KIND_JSON_OK}', '{RESULT_KIND_JSON_ERROR}')), 0) AS finished_execution_failure,
+            {outdated} AS outdated,
+            {upgrade_failed} AS upgrade_failed,",
+                outdated = active_deployment_count(&db_common::outdated_predicate("o")),
+                upgrade_failed = active_deployment_count(&db_common::upgrade_failed_predicate("o")),
             )
         } else {
             "
@@ -4073,7 +4110,9 @@ impl SqlitePool {
             0 AS cancelling,
             0 AS finished_ok,
             0 AS finished_error,
-            0 AS finished_execution_failure,"
+            0 AS finished_execution_failure,
+            0 AS outdated,
+            0 AS upgrade_failed,"
                 .to_string()
         };
         let mut sql = format!(
@@ -4183,6 +4222,8 @@ impl SqlitePool {
                         finished_ok: row.get("finished_ok")?,
                         finished_error: row.get("finished_error")?,
                         finished_execution_failure: row.get("finished_execution_failure")?,
+                        outdated: row.get("outdated")?,
+                        upgrade_failed: row.get("upgrade_failed")?,
                         deployment_toml: row.get("deployment_toml")?,
                         created_at: row.get("created_at")?,
                         updated_at: row.get("updated_at")?,

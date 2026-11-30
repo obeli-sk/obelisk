@@ -13,7 +13,10 @@ pub use join_set_open_tracker::{
     JoinSetOpenTrackerError, JoinSetResponseId,
 };
 pub use notifiers::{AppendNotifier, NotifierExecutionFinished, NotifierPendingAt};
-pub use state_filter::{state_filter_to_sql, state_filters_now};
+pub use state_filter::{
+    exclude_component_types_sql, outdated_predicate, state_filter_to_sql, state_filters_now,
+    upgrade_failed_predicate,
+};
 pub use subscribers::PendingFfqnSubscribersHolder;
 
 pub use system_events::system_event_list_sql;
