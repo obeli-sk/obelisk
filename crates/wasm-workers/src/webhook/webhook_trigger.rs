@@ -12,21 +12,23 @@ use crate::workflow::workflow_ctx::schedule_request_error_to_wast_val;
 use crate::{RunnableComponent, WasmFileError};
 use assert_matches::assert_matches;
 use concepts::prefixed_ulid::{
-    DeploymentId, ExecutionIdDerived, ExecutionIdTopLevel, JOIN_SET_START_IDX, RunId, SystemEventId,
+    DeploymentId, ExecutionIdDerived, ExecutionIdTopLevel, ExecutorId, JOIN_SET_START_IDX, RunId,
+    SystemEventId,
 };
 use concepts::storage::{
     AppendRequest, BacktraceInfo, CreateRequest, DbConnection, DbErrorGeneric, DbErrorRead,
     DbErrorReadWithTimeout, DbErrorWrite, DbPool, ExecutionRequest, HistoryEvent,
-    HistoryEventScheduleAt, JoinSetRequest, LogInfoAppendRow, LogLevel, LogStreamType,
+    HistoryEventScheduleAt, JoinSetRequest, Locked, LogInfoAppendRow, LogLevel, LogStreamType,
     PendingState, PendingStateFinishedError, PendingStateFinishedResultKind, TimeoutOutcome,
     Version,
     http_client_trace::{HttpClientTrace, ResponseTrace},
 };
 use concepts::time::{ClockFn, Sleep};
 use concepts::{
-    ComponentId, ExecutionFailureKind, ExecutionId, ExecutionMetadata, FinishedExecutionFailure,
-    FunctionFqn, FunctionMetadata, FunctionRegistry, IfcFqnName, JoinSetKind, Params, ReturnType,
-    SUFFIX_PKG_SCHEDULE, SUPPORTED_RETURN_VALUE_OK_EMPTY, StrVariant, TrapKind,
+    ComponentId, ComponentRetryConfig, ExecutionFailureKind, ExecutionId, ExecutionMetadata,
+    FinishedExecutionFailure, FunctionFqn, FunctionMetadata, FunctionRegistry, IfcFqnName,
+    JoinSetKind, Params, ReturnType, SUFFIX_PKG_SCHEDULE, SUPPORTED_RETURN_VALUE_OK_EMPTY,
+    StrVariant, TrapKind,
 };
 use concepts::{JoinSetId, SupportedFunctionReturnValue};
 use http_body_util::combinators::UnsyncBoxBody;
@@ -639,6 +641,8 @@ pub async fn server(
     server_auth: Option<Arc<dyn WebhookRequestAuth>>,
     webhook_tasks: TaskTracker,
 ) -> Result<(), WebhookServerError> {
+    // Owner of the locks of this server's webhook executions.
+    let executor_id = ExecutorId::generate();
     loop {
         let (stream, _) = select! {
             biased;
@@ -702,6 +706,7 @@ pub async fn server(
                                         persist_on_outbound_http: state.persist_on_outbound_http,
                                         server_auth: server_auth.clone(),
                                         webhook_tasks: webhook_tasks.clone(),
+                                        executor_id,
                                     };
                                     let cell = webhooks_wasm_cell.clone();
                                     async move {
@@ -839,6 +844,9 @@ fn absolute_request_url(uri: &Uri, headers: &hyper::HeaderMap) -> String {
 pub(crate) struct WebhookExecutionRow {
     db_pool: Arc<dyn DbPool>,
     create_request: CreateRequest,
+    // The row is created locked until the request's deadline. If the server dies before `close`,
+    // the expired timers watcher finishes the execution as timed out.
+    lock: Locked,
     created: tokio::sync::OnceCell<Version>,
     // V8 hooks run on a per-isolate runtime that is dropped with the isolate, cancelling the insert.
     runtime: tokio::runtime::Handle,
@@ -849,7 +857,8 @@ impl WebhookExecutionRow {
         self.created
             .get_or_try_init(|| async {
                 let conn = self.db_pool.connection().await?;
-                conn.create(self.create_request.clone()).await
+                conn.create_locked(self.create_request.clone(), self.lock.clone())
+                    .await
             })
             .await
             .cloned()
@@ -1428,26 +1437,16 @@ impl WebhookEndpointCtx {
             },
         };
 
-        // 3. Add JoinNext to wait for result
-        let req_join_next = AppendRequest {
-            created_at,
-            event: ExecutionRequest::HistoryEvent {
-                event: HistoryEvent::JoinNext {
-                    join_set_id: join_set_id.clone(),
-                    run_expires_at: created_at,
-                    closing: false,
-                    requested_ffqn: Some(ffqn.clone()),
-                },
-            },
-        };
-
         // Create the child execution
         let req_create_child = CreateRequest {
             created_at,
             execution_id: ExecutionId::Derived(child_execution_id.clone()),
-            ffqn,
+            ffqn: ffqn.clone(),
             params,
-            parent: Some((ExecutionId::TopLevel(self.execution_id), join_set_id)),
+            parent: Some((
+                ExecutionId::TopLevel(self.execution_id),
+                join_set_id.clone(),
+            )),
             metadata: ExecutionMetadata::from_parent_span(&self.component_logger.span),
             scheduled_at: created_at,
             component_id: component_id.clone(),
@@ -1466,14 +1465,15 @@ impl WebhookEndpointCtx {
             }
         };
 
-        let appended = vec![req_join_set_created, req_child_exec, req_join_next];
+        let appended = vec![req_join_set_created, req_child_exec];
 
         let backtrace_infos: Vec<BacktraceInfo> = wasm_backtrace
+            .clone()
             .map(|wasm_backtrace| BacktraceInfo {
                 execution_id: ExecutionId::TopLevel(self.execution_id),
                 component_id: self.component_id.clone(),
                 version_min_including: version.clone(),
-                version_max_excluding: Version(version.0 + 3),
+                version_max_excluding: Version(version.0 + 2),
                 wasm_backtrace,
             })
             .into_iter()
@@ -1511,7 +1511,22 @@ impl WebhookEndpointCtx {
         .await;
 
         match result {
-            Ok(retval) => Ok(supported_return_value_to_json_result(&retval, ret_type)),
+            Ok(retval) => {
+                if let Err(err) = self
+                    .append_join_next_and_relock(
+                        db_connection.as_ref(),
+                        join_set_id,
+                        ffqn,
+                        wasm_backtrace,
+                    )
+                    .await
+                {
+                    return Err(
+                        wasmtime::Error::msg(format!("database write error: {err:?}")).into(),
+                    );
+                }
+                Ok(supported_return_value_to_json_result(&retval, ret_type))
+            }
             Err(err) => Err(wasmtime::Error::msg(format!("execution error: {err:?}")).into()),
         }
     }
@@ -1695,6 +1710,59 @@ impl WebhookEndpointCtx {
             Err(DbErrorRead::NotFound) => Err(GetStatusError::NotFound.into()),
             Err(err) => Err(wasmtime::Error::msg(format!("database read error: {err:?}")).into()),
         }
+    }
+
+    /// Appends the direct call's `JoinNext` after its child finished and re-locks the execution
+    /// in the same transaction. A `JoinNext` appended before waiting would unlock the execution,
+    /// leaving it unfinished forever if the server died while waiting.
+    async fn append_join_next_and_relock(
+        &mut self,
+        db_connection: &dyn DbConnection,
+        join_set_id: JoinSetId,
+        ffqn: FunctionFqn,
+        wasm_backtrace: Option<concepts::storage::WasmBacktrace>,
+    ) -> Result<(), DbErrorWrite> {
+        let version = self
+            .version
+            .clone()
+            .expect("direct call must have created the execution");
+        let created_at = self.clock_fn.now();
+        let batch = vec![
+            AppendRequest {
+                created_at,
+                event: ExecutionRequest::HistoryEvent {
+                    event: HistoryEvent::JoinNext {
+                        join_set_id,
+                        run_expires_at: created_at,
+                        closing: false,
+                        requested_ffqn: Some(ffqn), // only needed for workflows but added for consistency.
+                    },
+                },
+            },
+            AppendRequest {
+                created_at,
+                event: ExecutionRequest::Locked(self.execution_row.lock.clone()),
+            },
+        ];
+        let backtrace_info = wasm_backtrace.map(|wasm_backtrace| BacktraceInfo {
+            execution_id: ExecutionId::TopLevel(self.execution_id),
+            component_id: self.component_id.clone(),
+            version_min_including: version.clone(),
+            version_max_excluding: version.increment(),
+            wasm_backtrace,
+        });
+        let version = db_connection
+            .append_batch_create_new_execution(
+                created_at,
+                batch,
+                ExecutionId::TopLevel(self.execution_id),
+                version,
+                vec![],
+                backtrace_info.into_iter().collect(),
+            )
+            .await?;
+        self.version = Some(version);
+        Ok(())
     }
 
     // Create new execution if this is the first write of the request/response cycle
@@ -2004,23 +2072,15 @@ impl WebhookEndpointCtx {
                     },
                 },
             };
-            let req_join_next = AppendRequest {
-                created_at,
-                event: ExecutionRequest::HistoryEvent {
-                    event: HistoryEvent::JoinNext {
-                        join_set_id: join_set_id_direct.clone(),
-                        run_expires_at: created_at, // does not matter what the pending state is.
-                        closing: false,
-                        requested_ffqn: Some(ffqn.clone()), // only needed for workflows but added for consistency.
-                    },
-                },
-            };
             let req_create_child = CreateRequest {
                 created_at,
                 execution_id: ExecutionId::Derived(child_execution_id.clone()),
                 ffqn: ffqn.clone(),
                 params,
-                parent: Some((ExecutionId::TopLevel(self.execution_id), join_set_id_direct)),
+                parent: Some((
+                    ExecutionId::TopLevel(self.execution_id),
+                    join_set_id_direct.clone(),
+                )),
                 metadata: ExecutionMetadata::from_parent_span(&self.component_logger.span),
                 scheduled_at: created_at,
                 component_id: child_component_id.clone(),
@@ -2030,9 +2090,9 @@ impl WebhookEndpointCtx {
                 max_persisted_value_size_bytes: self.max_persisted_value_size_bytes,
             };
             let db_connection = self.db_pool.connection().await?;
-            let appended = vec![req_join_set_created, req_child_exec, req_join_next];
-            let expected_next_version = Version(version.0 + 3);
-            let backtrace_info = wasm_backtrace.map(|wasm_backtrace| BacktraceInfo {
+            let appended = vec![req_join_set_created, req_child_exec];
+            let expected_next_version = Version(version.0 + 2);
+            let backtrace_info = wasm_backtrace.clone().map(|wasm_backtrace| BacktraceInfo {
                 execution_id: ExecutionId::TopLevel(self.execution_id),
                 component_id: self.component_id.clone(),
                 version_min_including: version.clone(),
@@ -2061,6 +2121,13 @@ impl WebhookEndpointCtx {
                 &ExecutionId::Derived(child_execution_id),
                 &self.connection_drop_watcher,
                 &self.server_termination_watcher,
+            )
+            .await?;
+            self.append_join_next_and_relock(
+                db_connection.as_ref(),
+                join_set_id_direct,
+                ffqn,
+                wasm_backtrace,
             )
             .await?;
             results[0] = res.into_wast_val(move || return_type_tl).as_val();
@@ -2176,6 +2243,8 @@ impl WebhookEndpointCtx {
         stdout: Option<StdOutput>,
         stderr: Option<StdOutput>,
         run_id: RunId,
+        executor_id: ExecutorId,
+        lock_expires_at: jiff::Timestamp,
         logs_storage_config: Option<LogStrageConfig>,
     ) -> Store<WebhookEndpointCtx> {
         let mut wasi_ctx = WasiCtxBuilder::new();
@@ -2255,6 +2324,14 @@ impl WebhookEndpointCtx {
                 scheduled_by: None,
                 paused: false,
                 max_persisted_value_size_bytes,
+            },
+            lock: Locked {
+                component_id: config.component_id.clone(),
+                deployment_id,
+                executor_id,
+                run_id,
+                lock_expires_at,
+                retry_config: ComponentRetryConfig::ZERO,
             },
             created: tokio::sync::OnceCell::new(),
             runtime: tokio::runtime::Handle::current(),
@@ -2492,7 +2569,11 @@ struct RequestHandler {
     persist_on_outbound_http: bool,
     server_auth: Option<Arc<dyn WebhookRequestAuth>>,
     webhook_tasks: TaskTracker,
+    executor_id: ExecutorId,
 }
+
+/// Added to the webhook execution's maximal lifetime to get its lock expiry.
+const WEBHOOK_LOCK_SLACK: Duration = Duration::from_secs(60);
 
 /// Response body whose drop (after the last frame or on client disconnect) is
 /// observable through the dropped `_done` sender.
@@ -2671,6 +2752,11 @@ impl RequestHandler {
                 method: req.method().to_string(),
                 uri: absolute_request_url(req.uri(), req.headers()),
             };
+            // Nothing appends to the execution after the request timeout and the stream duration.
+            let lock_expires_at = incoming_request.received_at
+                + self.request_timeout
+                + self.max_stream_duration
+                + WEBHOOK_LOCK_SLACK;
             let run_id = RunId::generate();
             let stdout = found_instance.stdout.as_ref().map(|stdoutput| {
                 stdoutput.build(&ExecutionId::TopLevel(self.execution_id), run_id)
@@ -2699,6 +2785,8 @@ impl RequestHandler {
                 stdout,
                 stderr,
                 run_id,
+                self.executor_id,
+                lock_expires_at,
                 found_instance.logs_storage_config.clone(),
             );
             if found_instance.js_runtime == WebhookJsRuntime::V8 {
@@ -5204,7 +5292,7 @@ pub(crate) mod tests {
                     assert_eq!(response.status().as_u16(), 200);
                     let result: serde_json::Value = response.json().await.unwrap();
                     assert_eq!(result["bodies"], serde_json::json!(["/first", "/second"]));
-                    assert_eq!(result["status"]["status"], "pendingAt");
+                    assert_eq!(result["status"]["status"], "locked");
                     assert_ne!(result["id"], result["generated"]);
                     let conn = db_pool.connection().await.unwrap();
                     let execution_id = result["id"].as_str().unwrap().parse().unwrap();
@@ -5605,6 +5693,109 @@ pub(crate) mod tests {
             })
             .await
             .expect("execution must finish after the client disconnects");
+            drop(conn);
+            drop(upstream_conn);
+            guard.server_termination_sender.send(()).unwrap();
+            server.join_next().await.unwrap().unwrap().unwrap();
+            drop(db_pool);
+            drop(db_guard);
+            db_close.close().await;
+        }
+
+        /// A server that dies mid-request never closes the execution; its lock expires instead.
+        #[rstest::rstest]
+        #[case::boa(WebhookJsRuntime::BoaWasm)]
+        #[case::v8(WebhookJsRuntime::V8)]
+        #[tokio::test]
+        async fn webhook_execution_is_locked_and_times_out_when_orphaned(
+            #[case] runtime: WebhookJsRuntime,
+        ) {
+            use concepts::storage::{DbPoolCloseable as _, PendingState, PendingStateLocked};
+            use concepts::{
+                ExecutionFailureKind, FinishedExecutionFailure, SupportedFunctionReturnValue,
+            };
+            use tokio::io::AsyncReadExt as _;
+
+            test_utils::set_up();
+            let upstream = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+                .await
+                .unwrap();
+            let upstream_addr = upstream.local_addr().unwrap();
+            let source = format!(
+                r"
+                import {{ executionIdCurrent }} from 'obelisk:webhook@1.0.0';
+                export default async function handle() {{
+                    console.info('waiting');
+                    await fetch('http://{upstream_addr}/' + executionIdCurrent());
+                    return new Response('unreachable');
+                }}
+            "
+            );
+            let (mut server, addr, guard, db_pool, db_guard, db_close) =
+                start_js_webhook_server_with_http_and_db(
+                    &source,
+                    &format!("http://{upstream_addr}"),
+                    None,
+                    runtime,
+                    Some(concepts::storage::LogLevel::Info),
+                    None,
+                    false,
+                )
+                .await;
+            let request = tokio::spawn(reqwest::get(format!("http://{addr}/")));
+            let (mut upstream_conn, _) = upstream.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                let mut buf = [0; 1024];
+                let n = upstream_conn.read(&mut buf).await.unwrap();
+                assert_ne!(n, 0);
+                head.extend_from_slice(&buf[..n]);
+            }
+            let head = String::from_utf8(head).unwrap();
+            let execution_id: concepts::ExecutionId = head
+                .strip_prefix("GET /")
+                .and_then(|rest| rest.split_once(' '))
+                .map(|(id, _)| id)
+                .unwrap()
+                .parse()
+                .unwrap();
+            let conn = db_pool.connection().await.unwrap();
+
+            // The row was created by the log, locked until the request timeout (30s)
+            // plus the maximal stream duration (600s) plus slack.
+            let log = conn.get(&execution_id).await.unwrap();
+            let created_at = log.events[0].created_at;
+            let lock_expires_at = assert_matches::assert_matches!(
+                conn.get_pending_state(&execution_id).await.unwrap().pending_state,
+                PendingState::Locked(PendingStateLocked { lock_expires_at, .. }) => lock_expires_at
+            );
+            assert_eq!(
+                created_at
+                    + std::time::Duration::from_secs(30)
+                    + std::time::Duration::from_secs(600)
+                    + super::super::WEBHOOK_LOCK_SLACK,
+                lock_expires_at
+            );
+
+            // Simulate a dead server: the expired timers watcher finishes the execution.
+            executor::expired_timers_watcher::tick_test(conn.as_ref(), lock_expires_at)
+                .await
+                .unwrap();
+            let retval = conn
+                .get(&execution_id)
+                .await
+                .unwrap()
+                .as_finished_result()
+                .expect("expired lock must finish the execution");
+            assert_matches::assert_matches!(
+                retval,
+                SupportedFunctionReturnValue::ExecutionFailure(FinishedExecutionFailure {
+                    kind: ExecutionFailureKind::TimedOut,
+                    ..
+                })
+            );
+
+            request.abort();
             drop(conn);
             drop(upstream_conn);
             guard.server_termination_sender.send(()).unwrap();

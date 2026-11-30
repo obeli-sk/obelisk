@@ -4536,6 +4536,40 @@ impl DbConnection for PostgresConnection {
         Ok(version)
     }
 
+    #[instrument(level = Level::DEBUG, skip_all, fields(execution_id = %req.execution_id))]
+    async fn create_locked(
+        &self,
+        req: CreateRequest,
+        lock: Locked,
+    ) -> Result<AppendResponse, DbErrorWrite> {
+        debug!("create_locked");
+        trace!(?req, ?lock, "create_locked");
+        req.validate_for_storage()?;
+        let created_at = req.created_at;
+        let execution_id = req.execution_id.clone();
+
+        let mut client_guard = self.client().await?;
+        let tx = client_guard.transaction().await?;
+
+        let (version, _pending_notifier) = create_inner(&tx, req).await?;
+        let (version, notifier) = append(
+            &tx,
+            &execution_id,
+            AppendRequest {
+                created_at,
+                event: ExecutionRequest::Locked(lock),
+            },
+            version,
+        )
+        .await?;
+
+        tx.commit().await?;
+        drop(client_guard); // Release DB lock before notifying
+
+        self.notify_all(vec![notifier], created_at);
+        Ok(version)
+    }
+
     #[instrument(level = Level::DEBUG, skip(self))]
     async fn get(
         &self,

@@ -7221,6 +7221,42 @@ impl DbConnection for SqlitePool {
         Ok(version)
     }
 
+    #[instrument(level = Level::DEBUG, skip_all, fields(execution_id = %req.execution_id))]
+    async fn create_locked(
+        &self,
+        req: CreateRequest,
+        lock: Locked,
+    ) -> Result<AppendResponse, DbErrorWrite> {
+        debug!("create_locked");
+        trace!(?req, ?lock, "create_locked");
+        req.validate_for_storage()?;
+        let created_at = req.created_at;
+        let touched = touching([req.execution_id.clone()]);
+        let (version, notifier) = self
+            .transaction_touching(
+                move |tx| {
+                    let execution_id = req.execution_id.clone();
+                    let (version, _pending_notifier) = Self::create_inner(tx, req.clone())?;
+                    Self::append(
+                        tx,
+                        &execution_id,
+                        AppendRequest {
+                            created_at,
+                            event: ExecutionRequest::Locked(lock.clone()),
+                        },
+                        version,
+                    )
+                },
+                TxType::MultipleWrites,
+                "create_locked",
+                TxSync::Wait,
+                touched,
+            )
+            .await?;
+        self.notify_all(vec![notifier], created_at);
+        Ok(version)
+    }
+
     #[instrument(level = Level::DEBUG, skip(self))]
     async fn get(
         &self,
