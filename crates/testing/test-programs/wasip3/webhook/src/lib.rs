@@ -6,11 +6,17 @@ struct Component;
 
 impl wasip3::exports::http::handler::Guest for Component {
     async fn handle(request: Request) -> Result<Response, ErrorCode> {
-        let echo = request.get_path_with_query().as_deref() == Some("/echo");
+        let path = request.get_path_with_query();
+        // `/sized-echo` declares a body longer than it will ever send.
+        let sized = path.as_deref() == Some("/sized-echo");
+        let echo = sized || path.as_deref() == Some("/echo");
         let (mut body_tx, body_rx) = wit_stream::new();
         let (body_result_tx, body_result_rx) = wit_future::new(|| Ok(None));
-        let (response, _response_result) =
-            Response::new(Fields::new(), Some(body_rx), body_result_rx);
+        let headers = Fields::new();
+        if sized {
+            headers.append("content-length", b"1000").unwrap();
+        }
+        let (response, _response_result) = Response::new(headers, Some(body_rx), body_result_rx);
         drop(body_result_tx);
         if echo {
             // Echo each request chunk as soon as it arrives.

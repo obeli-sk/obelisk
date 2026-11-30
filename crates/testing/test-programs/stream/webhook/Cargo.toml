@@ -1,0 +1,17 @@
+[package]
+name = "test-programs-stream-webhook"
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+wstd.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[lints]

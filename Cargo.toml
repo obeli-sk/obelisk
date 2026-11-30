@@ -72,6 +72,7 @@ strum.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio-stream.workspace = true
+tokio-util.workspace = true
 tokio.workspace = true
 toml_edit.workspace = true
 toml.workspace = true
@@ -189,6 +190,8 @@ members = [
     "crates/testing/test-programs/sleep/webhook/builder",
     "crates/testing/test-programs/sleep/workflow",
     "crates/testing/test-programs/sleep/workflow/builder",
+    "crates/testing/test-programs/stream/webhook",
+    "crates/testing/test-programs/stream/webhook/builder",
     "crates/testing/test-programs/stub/activity",
     "crates/testing/test-programs/stub/activity/builder",
     "crates/testing/test-programs/stub/workflow",
@@ -239,6 +242,7 @@ test-programs-serde-activity-builder = { path = "crates/testing/test-programs/se
 test-programs-serde-workflow-builder = { path = "crates/testing/test-programs/serde/workflow/builder" }
 test-programs-sleep-activity-builder = { path = "crates/testing/test-programs/sleep/activity/builder" }
 test-programs-sleep-workflow-builder = { path = "crates/testing/test-programs/sleep/workflow/builder" }
+test-programs-stream-webhook-builder = { path = "crates/testing/test-programs/stream/webhook/builder" }
 test-programs-stub-activity-builder = { path = "crates/testing/test-programs/stub/activity/builder" }
 test-programs-stub-workflow-builder = { path = "crates/testing/test-programs/stub/workflow/builder" }
 test-programs-wasip3-activity-builder = { path = "crates/testing/test-programs/wasip3/activity/builder" }
@@ -357,6 +361,7 @@ tokio = { version = "1", features = [
     "tracing",
 ] }
 tokio-stream = "0.1.19"
+tokio-util = { version = "0.7.20", features = ["rt"] }
 toml = { version = "1.2.3", features = ["preserve_order"] }
 toml_edit = "0.25.21"
 tower = "0.5.3"

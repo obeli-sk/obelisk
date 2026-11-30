@@ -194,7 +194,8 @@
 ## return its HTTP response. It does not limit a streaming response body after the response
 ## has been returned.
 # request_timeout.seconds = 30
-## Streaming responses end cleanly after this wall-clock duration, including silent streams.
+## Streaming responses are cut off after this wall-clock duration, including silent streams.
+## The connection is aborted, so clients see an incomplete response, not a complete one.
 # max_stream_duration.minutes = 10
 ## Persist a webhook execution once it sends an outbound HTTP request, keeping its HTTP client
 ## traces. Costs a database write per such request. Executions that schedule or call other

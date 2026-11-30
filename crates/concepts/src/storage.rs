@@ -3229,6 +3229,14 @@ pub trait DbConnection: DbExecutor {
     /// Create a new execution log
     async fn create(&self, req: CreateRequest) -> Result<AppendResponse, DbErrorWrite>;
 
+    /// Create a new execution log and lock it in the same transaction, so that the execution
+    /// is never observable as pending. `lock` is appended at `req.created_at`.
+    async fn create_locked(
+        &self,
+        req: CreateRequest,
+        lock: Locked,
+    ) -> Result<AppendResponse, DbErrorWrite>;
+
     /// Notification mechainism with no strict guarantees for getting notified when a new response arrives.
     /// Parameter `start_idx` must be at most be equal to current size of responses in the execution log.
     /// If no response arrives immediately and `subscription_end_fut` resolves,
