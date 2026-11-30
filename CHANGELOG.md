@@ -6,6 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- *(sqlite)* `database.sqlite.fsync` defaults to `group`: commits share one WAL fsync, which runs
+  before anything is revealed outside of the server. A power loss or OS crash can roll back only
+  commits that were not revealed, though log lines, traces and metrics may already mention them.
+  Configurations setting `pragma.synchronous` must now add `fsync = "commit"`.
+
 ## [0.43.0-rc.21](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.20...v0.43.0-rc.21)
 
 This release candidate can repair a workflow whose history no longer matches its code, filters

@@ -527,10 +527,10 @@ impl Drop for SqlitePool {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SqliteFsync {
     /// Every commit fsyncs the WAL (`synchronous = FULL`, unless overridden by a pragma).
-    #[default]
     Commit,
     /// Commits do not fsync (`synchronous = NORMAL`). A single syncer fsyncs the WAL before a
     /// commit becomes visible outside the process, shared by everything committed before it.
+    #[default]
     Group,
 }
 
@@ -814,7 +814,7 @@ impl SqlitePool {
         })?;
         if fsync == SqliteFsync::Group {
             if pragma_override.contains_key("synchronous") {
-                error!("PRAGMA synchronous cannot be overridden with group fsync");
+                error!("PRAGMA synchronous requires `database.sqlite.fsync = \"commit\"`");
                 return Err(InitializationError);
             }
             pragma_override.insert("synchronous".to_string(), "NORMAL".to_string());
