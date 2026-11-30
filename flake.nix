@@ -79,7 +79,7 @@
             };
           embeddedWebui = fetchOciAssets {
             pname = "obelisk-embedded-webui";
-            outputHash = "sha256-WTlZNKUi3bHb5ybnqY9Xxk6i2CzOICj+3HlHgu6akfY=";
+            outputHash = "sha256-M93PyndQp8dH1nT0elZlTLujrK23gpneYX5m6cK+oHM=";
             assets = [
               { name = "webui"; versionFile = "webui-version.txt"; }
             ];
