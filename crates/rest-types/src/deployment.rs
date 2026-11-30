@@ -86,6 +86,14 @@ pub struct DeploymentStateSer {
     pub finished_error: u32,
     /// Number of executions finished with an execution failure
     pub finished_execution_failure: u32,
+    /// Unfinished executions whose component is not part of this deployment; 0 unless active
+    // backcompat: 0.43.0-rc.20 deployment responses had no outdated count.
+    #[serde(default)]
+    pub outdated: u32,
+    /// Unfinished executions whose auto-upgrade to this deployment failed; 0 unless active
+    // backcompat: 0.43.0-rc.20 deployment responses had no upgrade_failed count.
+    #[serde(default)]
+    pub upgrade_failed: u32,
     /// Component counts by manifest section type. Absent when not requested or unavailable.
     pub component_summary: Option<DeploymentComponentSummary>,
     /// Processed deployment manifest, present when requested.

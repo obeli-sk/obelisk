@@ -2354,6 +2354,7 @@ pub enum AppendDelayResponseOutcome {
 }
 
 #[derive(Debug, Clone, Default)]
+#[expect(clippy::struct_excessive_bools)]
 pub struct ListExecutionsFilter {
     pub function_name_filter: Option<FunctionNameFilter>,
     pub show_derived: bool,
@@ -2361,6 +2362,11 @@ pub struct ListExecutionsFilter {
     pub execution_id_prefix: Option<String>,
     pub component_digest: Option<ComponentDigest>,
     pub deployment_id: Option<DeploymentId>,
+    pub exclude_component_types: Vec<ComponentType>,
+    /// Unfinished, with a component digest that is not part of the active deployment.
+    pub outdated: bool,
+    /// Unfinished, with auto-upgrade to a component of the active deployment failed.
+    pub upgrade_failed: bool,
     /// Match executions in any of the given states (logical OR). Empty list matches all.
     /// All [`ExecutionStateFilter::Pending`] / [`ExecutionStateFilter::Scheduled`] entries
     /// must carry the same `now`.
@@ -2703,6 +2709,10 @@ pub struct DeploymentState {
     pub finished_ok: u32,
     pub finished_error: u32,
     pub finished_execution_failure: u32,
+    /// Unfinished executions not on a component of this deployment; 0 unless active.
+    pub outdated: u32,
+    /// Unfinished executions whose auto-upgrade to this deployment failed; 0 unless active.
+    pub upgrade_failed: u32,
     /// Processed deployment manifest, stored byte-for-byte. None if not requested from db.
     pub deployment_toml: Option<String>,
     pub created_at: Timestamp,

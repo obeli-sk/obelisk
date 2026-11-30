@@ -1289,6 +1289,7 @@ async fn delay_unpause(
 
 #[derive(Deserialize, Debug, IntoParams)]
 #[into_params(parameter_in = Query)]
+#[expect(clippy::struct_excessive_bools)]
 struct ExecutionsListParams {
     /// Filter by function FQN prefix
     ffqn_prefix: Option<String>,
@@ -1317,6 +1318,16 @@ struct ExecutionsListParams {
     #[serde(default)]
     #[param(value_type = Option<String>)]
     deployment_id: Option<DeploymentId>,
+    /// Exclude executions of these component types, for example `webhook_endpoint`
+    #[serde(default)]
+    #[param(value_type = Option<Vec<String>>)]
+    exclude_component_type: Vec<ComponentType>,
+    /// Only unfinished executions whose component is not part of the active deployment
+    #[serde(default)]
+    outdated: bool,
+    /// Only unfinished executions whose auto-upgrade to the active deployment failed
+    #[serde(default)]
+    upgrade_failed: bool,
     // pagination
     /// Sort order
     #[serde(default)]
@@ -1608,6 +1619,9 @@ async fn executions_list(
         execution_id_prefix: params.execution_id_prefix,
         component_digest: params.component_digest,
         deployment_id: params.deployment_id,
+        exclude_component_types: params.exclude_component_type,
+        outdated: params.outdated,
+        upgrade_failed: params.upgrade_failed,
         state_filters: params
             .state
             .into_iter()
@@ -4256,6 +4270,8 @@ pub(crate) mod deployment {
             finished_ok: deployment_state.finished_ok,
             finished_error: deployment_state.finished_error,
             finished_execution_failure: deployment_state.finished_execution_failure,
+            outdated: deployment_state.outdated,
+            upgrade_failed: deployment_state.upgrade_failed,
             component_summary,
             deployment_toml: include_deployment_toml
                 .then(|| deployment_state.deployment_toml.clone())

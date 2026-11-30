@@ -1378,6 +1378,36 @@
             }
           },
           {
+            "name": "exclude_component_type",
+            "in": "query",
+            "description": "Exclude executions of these component types, for example `webhook_endpoint`",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "name": "outdated",
+            "in": "query",
+            "description": "Only unfinished executions whose component is not part of the active deployment",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "upgrade_failed",
+            "in": "query",
+            "description": "Only unfinished executions whose auto-upgrade to the active deployment failed",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "order",
             "in": "query",
             "description": "Sort order",
@@ -4051,6 +4081,12 @@
             "description": "Number of locked executions",
             "minimum": 0
           },
+          "outdated": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Unfinished executions whose component is not part of this deployment; 0 unless active",
+            "minimum": 0
+          },
           "paused": {
             "type": "integer",
             "format": "int32",
@@ -4080,6 +4116,12 @@
             ],
             "format": "date-time",
             "description": "Last submission, matching resubmit or status change; deployment retention orders by it"
+          },
+          "upgrade_failed": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Unfinished executions whose auto-upgrade to this deployment failed; 0 unless active",
+            "minimum": 0
           }
         }
       },

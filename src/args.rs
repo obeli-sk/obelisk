@@ -1030,6 +1030,15 @@ pub(crate) enum Execution {
         /// Hide finished executions.
         #[arg(long)]
         hide_finished: bool,
+        /// Exclude executions of a component type, e.g. `webhook_endpoint`. Repeatable.
+        #[arg(long, value_name = "COMPONENT_TYPE")]
+        exclude_component_type: Vec<ComponentType>,
+        /// Only unfinished executions whose component is not part of the active deployment.
+        #[arg(long)]
+        outdated: bool,
+        /// Only unfinished executions whose auto-upgrade to the active deployment failed.
+        #[arg(long)]
+        upgrade_failed: bool,
         /// Number of executions to return.
         #[arg(long, default_value = "20")]
         limit: u16,

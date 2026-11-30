@@ -8,6 +8,7 @@ use crate::server::web_api_server::format_execution_status_text;
 use anyhow::Context as _;
 use anyhow::bail;
 use base64::Engine as _;
+use concepts::ComponentType;
 use concepts::ExecutionId;
 use concepts::prefixed_ulid::ExecutionIdDerived;
 use http::header::ACCEPT;
@@ -37,17 +38,25 @@ impl args::Execution {
                 execution_id_prefix,
                 show_derived,
                 hide_finished,
+                exclude_component_type,
+                outdated,
+                upgrade_failed,
                 limit,
                 json,
             } => {
                 execution_list(
                     &client_startup,
                     api_url,
-                    ffqn,
-                    execution_id_prefix,
-                    show_derived,
-                    hide_finished,
-                    limit,
+                    ExecutionListQuery {
+                        ffqn,
+                        execution_id_prefix,
+                        show_derived,
+                        hide_finished,
+                        exclude_component_type,
+                        outdated,
+                        upgrade_failed,
+                        limit,
+                    },
                     json,
                 )
                 .await
@@ -1084,17 +1093,34 @@ mod tests {
     }
 }
 
-#[expect(clippy::too_many_arguments)]
-async fn execution_list(
-    client_startup: &ClientStartup,
-    api_url: &str,
+#[expect(clippy::struct_excessive_bools)]
+struct ExecutionListQuery {
     ffqn: Option<String>,
     execution_id_prefix: Option<String>,
     show_derived: bool,
     hide_finished: bool,
+    exclude_component_type: Vec<ComponentType>,
+    outdated: bool,
+    upgrade_failed: bool,
     limit: u16,
+}
+
+async fn execution_list(
+    client_startup: &ClientStartup,
+    api_url: &str,
+    query: ExecutionListQuery,
     json: bool,
 ) -> anyhow::Result<()> {
+    let ExecutionListQuery {
+        ffqn,
+        execution_id_prefix,
+        show_derived,
+        hide_finished,
+        exclude_component_type,
+        outdated,
+        upgrade_failed,
+        limit,
+    } = query;
     let client = client_startup.web_api_client()?;
     let mut req = client
         .get(format!("{api_url}/v1/executions"))
@@ -1111,6 +1137,15 @@ async fn execution_list(
     }
     if hide_finished {
         req = req.query(&[("hide_finished", "true")]);
+    }
+    for component_type in exclude_component_type {
+        req = req.query(&[("exclude_component_type", component_type.to_string())]);
+    }
+    if outdated {
+        req = req.query(&[("outdated", "true")]);
+    }
+    if upgrade_failed {
+        req = req.query(&[("upgrade_failed", "true")]);
     }
     let executions: Vec<ExecutionWithStateSer> = send_json(req).await?;
     if json {

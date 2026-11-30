@@ -336,6 +336,18 @@
                       "help": "Hide finished executions"
                     },
                     {
+                      "name": "--exclude-component-type",
+                      "help": "Exclude executions of a component type, e.g. `webhook_endpoint`. Repeatable"
+                    },
+                    {
+                      "name": "--outdated",
+                      "help": "Only unfinished executions whose component is not part of the active deployment"
+                    },
+                    {
+                      "name": "--upgrade-failed",
+                      "help": "Only unfinished executions whose auto-upgrade to the active deployment failed"
+                    },
+                    {
                       "name": "--limit",
                       "help": "Number of executions to return"
                     },
@@ -1691,6 +1703,18 @@
             {
               "name": "--hide-finished",
               "help": "Hide finished executions"
+            },
+            {
+              "name": "--exclude-component-type",
+              "help": "Exclude executions of a component type, e.g. `webhook_endpoint`. Repeatable"
+            },
+            {
+              "name": "--outdated",
+              "help": "Only unfinished executions whose component is not part of the active deployment"
+            },
+            {
+              "name": "--upgrade-failed",
+              "help": "Only unfinished executions whose auto-upgrade to the active deployment failed"
             },
             {
               "name": "--limit",
