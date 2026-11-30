@@ -1177,12 +1177,12 @@ pub(crate) enum LitestreamSyncToml {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum SqliteFsyncToml {
     /// Every commit fsyncs the WAL (`synchronous = FULL`).
-    #[default]
     Commit,
     /// Commits do not fsync (`synchronous = NORMAL`). A single fsync of the WAL covers all commits
     /// made before it; it runs before a commit is revealed outside of the server: before an
     /// activity runs, an API call returns, or a webhook responds. Cannot be combined with
     /// `pragma.synchronous`.
+    #[default]
     Group,
 }
 
