@@ -264,7 +264,18 @@ impl ServerConfigToml {
                     .into_iter()
                     .find(|server| &**server.name == http_server)
                     .with_context(|| {
-                        format!("http-server-url requires an enabled `{http_server}` http_server")
+                        let built_in = BUILT_IN_HTTP_SERVERS
+                            .iter()
+                            .any(|(name, _)| name == http_server);
+                        // Not configured at all, typically server.toml was not passed.
+                        let hint = if built_in || self.http_servers.contains_key(http_server) {
+                            String::new()
+                        } else {
+                            format!(
+                                ": add `[http_server.{http_server}]` with a `listening_addr` to server.toml and pass it with `--server-config`"
+                            )
+                        };
+                        format!("http-server-url requires an enabled `{http_server}` http_server{hint}")
                     })?;
                 (server.public_url, server.listening_addr)
             }
@@ -2525,10 +2536,9 @@ mod tests {
             assert!(
                 format!("{:#}", url("webui").unwrap_err()).contains("use `source = \"webui-url\"`")
             );
-            assert!(
-                format!("{:#}", url("missing").unwrap_err())
-                    .contains("requires an enabled `missing` http_server")
-            );
+            assert!(format!("{:#}", url("missing").unwrap_err()).contains(
+                "requires an enabled `missing` http_server: add `[http_server.missing]` with a `listening_addr` to server.toml and pass it with `--server-config`"
+            ));
         }
 
         #[test]
