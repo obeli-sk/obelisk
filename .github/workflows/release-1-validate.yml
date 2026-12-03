@@ -81,7 +81,7 @@ jobs:
             crates/webhook-js-runtime \
             crates/embedded-assets/webhook-js-runtime-version.txt
 
-      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         if: ${{ inputs.validate_nix_dev_build }}
 
       - name: Validate Nix dev build
@@ -96,7 +96,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - uses: cachix/install-nix-action@bb0495a1086c46893eee56f32fd192dfe4a15bb9 # v32.0.0
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
         if: ${{ inputs.validate_nix_dev_build }}
 
       - name: Validate cross Nix dev build
