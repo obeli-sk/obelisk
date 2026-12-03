@@ -1,5 +1,5 @@
 use crate::config::env_var::{
-    StartupEnvVars, collect_env_var_references, interpolate_startup_env_vars,
+    EnvVarError, StartupEnvVars, collect_env_var_references, interpolate_startup_env_vars,
 };
 use crate::config::secret_registry::{
     PublicEnvConfigToml, PublicEnvRef, PublicEnvToml, SecretsToml,
@@ -255,8 +255,11 @@ impl AppConfigToml {
                     "app.toml outbound HTTP policy cannot interpolate registered secret `{name}`"
                 );
             }
+            let destination = allowed_host.destination().to_string();
             for field in allowed_host.interpolated_fields_mut() {
-                *field = interpolate_startup_env_vars(field, env_vars)?;
+                *field = interpolate_startup_env_vars(field, env_vars).map_err(|err| {
+                    allowed_host_env_error(&err, &destination, &self.cloud.integrations)
+                })?;
             }
         }
         Ok(())
@@ -362,6 +365,29 @@ impl AppPolicyV1 {
 #[display("app-config:v1:{_0}")]
 #[schemars(with = "String")]
 pub(crate) struct AppConfigDigest(Digest);
+
+/// The outbound HTTP policy is built at startup, so its variables need values even when
+/// unavailable runtime config is allowed.
+fn allowed_host_env_error(
+    err: &EnvVarError,
+    destination: &str,
+    integrations: &std::collections::BTreeMap<String, CloudIntegrationToml>,
+) -> anyhow::Error {
+    use std::fmt::Write as _;
+    let mut message = format!("app.toml `[[outbound_http.allowed_host]]` `{destination}`: {err}");
+    if let EnvVarError::Missing(var) = err {
+        if let Some((name, _)) = integrations.iter().find(|(_, i)| &i.env == var) {
+            let _ = write!(
+                message,
+                "; cloud integration `{name}` supplies it during cloud deployment, set it explicitly for local runs"
+            );
+        }
+        message.push_str(
+            "; outbound HTTP rules need values even with `--allow-unavailable-runtime-config`",
+        );
+    }
+    anyhow::anyhow!(message)
+}
 
 #[cfg(test)]
 mod tests {
@@ -613,5 +639,35 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("registered secret `TOKEN`"));
+    }
+
+    #[test]
+    fn missing_allowed_host_env_var_names_rule_and_integration() {
+        let mut app: AppConfigToml = toml::from_str(
+            r#"
+            app_name = "test-app"
+            [cloud.integrations]
+            llm = { type = "llm", env = "LLM_BASE_URL" }
+            [public_env]
+            LLM_BASE_URL = {}
+            [[outbound_http.allowed_host]]
+            url_prefix = "${LLM_BASE_URL}"
+            methods = ["GET"]
+        "#,
+        )
+        .unwrap();
+        let err = app
+            .resolve_env_vars(&crate::config::env_var::StartupEnvVars::from_test_values(
+                &[],
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("app.toml `[[outbound_http.allowed_host]]` `${LLM_BASE_URL}`")
+                && err.contains("environment variable not set: `LLM_BASE_URL`")
+                && err.contains("cloud integration `llm` supplies it")
+                && err.contains("--allow-unavailable-runtime-config"),
+            "{err}"
+        );
     }
 }
