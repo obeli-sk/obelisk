@@ -208,12 +208,13 @@ impl ConfigHolder {
         if let Some(path) = &self.app_source {
             let contents = std::fs::read_to_string(path)
                 .with_context(|| format!("cannot read app config {path:?}"))?;
-            let app: AppConfigToml = toml::from_str(&contents)
+            let mut app: AppConfigToml = toml::from_str(&contents)
                 .with_context(|| format!("cannot parse app config {path:?}"))?;
             app.validate_cloud_integrations()?;
-            crate::config::app::validate_local_app_name(&app.app_name)
-                .with_context(|| crate::config::app::generate_app_name_hint(path))?;
-            app.verify_app_name()?;
+            if !app.override_app_name_from_env()? {
+                crate::config::app::validate_local_app_name(&app.app_name)
+                    .with_context(|| crate::config::app::generate_app_name_hint(path))?;
+            }
             Ok((app, contents))
         } else {
             let app = AppConfigToml::from_env_app_name()?;

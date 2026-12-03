@@ -261,17 +261,17 @@ impl AppConfigToml {
         }
         Ok(())
     }
-    /// Validates `app_name`; `OBELISK_APP_NAME`, when set, must select the same app.
-    pub(crate) fn verify_app_name(&self) -> anyhow::Result<()> {
-        validate_local_app_name(&self.app_name)?;
-        if let Ok(env) = std::env::var("OBELISK_APP_NAME") {
-            ensure!(
-                env == self.app_name,
-                "`OBELISK_APP_NAME` is `{env}`, but app.toml sets `app_name = \"{}\"`; unset `OBELISK_APP_NAME` or fix `app_name`",
-                self.app_name
-            );
-        }
-        Ok(())
+    /// A non-empty `OBELISK_APP_NAME` overrides `app_name`; the file is not modified.
+    pub(crate) fn override_app_name_from_env(&mut self) -> anyhow::Result<bool> {
+        let Some(name) = std::env::var("OBELISK_APP_NAME")
+            .ok()
+            .filter(|name| !name.is_empty())
+        else {
+            return Ok(false);
+        };
+        validate_local_app_name(&name).context("invalid `OBELISK_APP_NAME`")?;
+        self.app_name = name;
+        Ok(true)
     }
 
     pub(crate) fn policy(&self) -> AppPolicyV1 {

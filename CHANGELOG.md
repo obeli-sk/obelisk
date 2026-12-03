@@ -61,6 +61,9 @@ status` and `cloud events` report on the account, and `cloud app new` only creat
   command instead of failing on a mismatch; the local file is not modified. Only a name taken
   from the file is validated as a cloud app name.
   [#1418](https://github.com/obeli-sk/obelisk/pull/1418)
+- *(server)* `OBELISK_APP_NAME` overrides the `app_name` of app.toml in `server run` and
+  `server verify` instead of failing on a mismatch, as in `cloud app` commands. The file is not
+  modified.
 - **Breaking:** *(server)* Outbound HTTP requests that set an `Obelisk-Int-*` header are denied, with an
   `outbound_http.denied` system event whose `rejected_by` is `reserved_header`. The prefix is
   reserved for headers Obelisk sends to integrations.
