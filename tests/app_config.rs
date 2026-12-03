@@ -82,6 +82,27 @@ fn server_app_discovery_preserves_explicit_paths_and_rejects_invalid_files() {
 }
 
 #[test]
+fn server_app_name_env_overrides_app_toml() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("deployment.toml"), "").unwrap();
+    std::fs::write(dir.path().join("app.toml"), "app_name='from_file'\n").unwrap();
+    let verify = |name: &str| {
+        Command::new(env!("CARGO_BIN_EXE_obelisk"))
+            .args(["server", "verify", "--skip-db", "-d", "deployment.toml"])
+            .current_dir(dir.path())
+            .env("OBELISK_APP_NAME", name)
+            .env("OBELISK_JS_RUNTIME", "v8")
+            .output()
+            .unwrap()
+    };
+    // A mismatch used to fail; an invalid value shows the env var is what gets used.
+    assert_success(&verify("from-env"));
+    let output = verify("Bad");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("invalid `OBELISK_APP_NAME`"));
+}
+
+#[test]
 fn server_and_cloud_enforce_app_names() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("deployment.toml"), "").unwrap();
