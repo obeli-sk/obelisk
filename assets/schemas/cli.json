@@ -121,6 +121,30 @@
                 {
                   "name": "--expires-at",
                   "help": "Absolute expiry in RFC 3339 format. Defaults to the parent token's expiry"
+                },
+                {
+                  "name": "--access",
+                  "help": "Access to the apps in scope. Defaults to full",
+                  "accepts": {
+                    "one_of": [
+                      "read",
+                      "write",
+                      "full"
+                    ]
+                  }
+                },
+                {
+                  "name": "--allow",
+                  "help": "Account permissions, comma separated. Defaults to all of them for an account-wide token and none for a token restricted with --scope",
+                  "accepts": {
+                    "one_of": [
+                      "create-apps",
+                      "delete-apps",
+                      "manage-tokens",
+                      "llm-settings",
+                      "account-read"
+                    ]
+                  }
                 }
               ]
             },

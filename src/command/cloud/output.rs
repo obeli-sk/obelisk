@@ -668,6 +668,20 @@ fn token(out: &mut String, value: &Value) {
         text(value, "token_id", "Token"),
         text(value, "name", "")
     );
+    if let Some(access) = value["access"].as_str() {
+        let permissions = value["permissions"]
+            .as_array()
+            .map(|names| {
+                names
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|names| !names.is_empty())
+            .unwrap_or_else(|| "none".to_owned());
+        let _ = writeln!(out, "Access: {access}  permissions: {permissions}");
+    }
     if value["sync"]["status"] == "pending" {
         out.push_str("Access changes pending.\n");
     }

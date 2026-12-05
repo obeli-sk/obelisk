@@ -73,7 +73,12 @@ async fn cloud_output() {
             assert!(body["global"] == true || !body["apps"].as_array().unwrap().is_empty());
             let expiry = body["expires_at"].as_i64().unwrap();
             assert!(expiry <= PARENT_EXPIRY);
-            Json(json!({"token_id":"T_ID", "token":"obk_secret", "name":body["name"], "creation":body, "revoked":false, "expires_at":expiry}))
+            // Omitted grants take the server's defaults.
+            let access = body.get("access").cloned().unwrap_or(json!("full"));
+            let permissions = body.get("permissions").cloned().unwrap_or_else(|| {
+                if body["global"] == true { json!(["create_apps", "manage_tokens"]) } else { json!([]) }
+            });
+            Json(json!({"token_id":"T_ID", "token":"obk_secret", "name":body["name"], "creation":body, "access":access, "permissions":permissions, "revoked":false, "expires_at":expiry}))
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -178,6 +183,10 @@ async fn cloud_output() {
         .1;
     assert!(account.contains("scope: account-wide"), "{account}");
     assert!(
+        account.contains("Access: full  permissions: create_apps, manage_tokens"),
+        "{account}"
+    );
+    assert!(
         account.contains(&format!(
             "Inherited the parent token's expiry of {PARENT_EXPIRY_TEXT}"
         )),
@@ -215,6 +224,30 @@ async fn cloud_output() {
     .await
     .1;
     assert!(scoped.contains("scope: demo, worker"), "{scoped}");
+    assert!(
+        scoped.contains("Access: full  permissions: none"),
+        "{scoped}"
+    );
+    let agent = run(&[
+        "token",
+        "new",
+        "--name",
+        "agent",
+        "--output",
+        "agent.token",
+        "--scope",
+        "demo",
+        "--access",
+        "write",
+        "--allow",
+        "create-apps,delete-apps",
+    ])
+    .await
+    .1;
+    assert!(
+        agent.contains("Access: write  permissions: create_apps, delete_apps"),
+        "{agent}"
+    );
     assert!(scoped.contains("2049-12-31T00:00:00Z"), "{scoped}");
     assert!(!scoped.contains("Inherited"), "{scoped}");
     assert_eq!(
