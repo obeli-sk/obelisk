@@ -30,6 +30,24 @@
             inherit system overlays;
           };
 
+          # nixpkgs ships 0.23.4, which mangles `-exported_symbols_list` operands with zig >= 0.16.
+          # zig 0.17 is needed for aws-lc-sys >= 0.33 on macOS (zig 0.15 segfaults on its CFI).
+          cargoZigbuild = pkgs.cargo-zigbuild.overrideAttrs (old: rec {
+            version = "0.24.1";
+            src = pkgs.fetchFromGitHub {
+              owner = "rust-cross";
+              repo = "cargo-zigbuild";
+              tag = "v${version}";
+              hash = "sha256-8kwrI0pPCfFoA9tEsle5X/BBtrHFcfw8cMvStHTYaz4=";
+            };
+            cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+              inherit src;
+              hash = "sha256-pq09R4V0o99HvcnddaAkY4/0PUtMXL+BRg/nWvO+/GU=";
+            };
+            # Integration tests write to $HOME/.cache.
+            preCheck = (old.preCheck or "") + "export HOME=$(mktemp -d)\n";
+          });
+
           rustyV8Version = "150.4.0";
           rustyV8NativeTarget = {
             x86_64-linux = "x86_64-unknown-linux-gnu";
@@ -195,9 +213,9 @@
                   exit 1
                 fi
                 ''}
-                export CARGO_ZIGBUILD_ZIG_PATH="${pkgs.zig_0_15}/bin/zig"
+                export CARGO_ZIGBUILD_ZIG_PATH="${pkgs.zig_0_17}/bin/zig"
                 echo "Setting zig to $CARGO_ZIGBUILD_ZIG_PATH"
-                exec ${pkgs.cargo-zigbuild}/bin/cargo-zigbuild "$@"
+                exec ${cargoZigbuild}/bin/cargo-zigbuild "$@"
               '';
 
               commonArgs = {
@@ -215,7 +233,7 @@
                 # Add Zig when cross compiling
                 ++ pkgs.lib.optionals (customTarget != null) [
                   cargoZigbuildWrapped
-                  pkgs.zig_0_15
+                  pkgs.zig_0_17
                 ]
                 # Add macOS SDK only if targeting macOS
                 ++ pkgs.lib.optionals isMacOSTarget [
@@ -315,7 +333,7 @@
           devShells.cargo-zigbuild = pkgs.mkShell {
             nativeBuildInputs = with pkgs;
               [
-                cargo-zigbuild
+                cargoZigbuild
               ];
           };
           packages = rec {

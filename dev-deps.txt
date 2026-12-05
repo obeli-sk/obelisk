@@ -8,5 +8,5 @@ pkg-config 0.29.2
 rustc 1.100.0 (0ef1bc386 2026-11-09)
 rust-version 1.100.0
 wasm-tools 1.263.0
-cargo-zigbuild 0.23.4
+cargo-zigbuild 0.24.1
 ldd (GNU libc) 2.44
