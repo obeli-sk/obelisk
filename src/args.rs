@@ -175,7 +175,7 @@ pub(crate) struct AppPull {
     /// current directory.
     #[arg(long, short)]
     pub(crate) output: Option<PathBuf>,
-    /// Overwrite existing files in the output directory, and the database restored by `--db`.
+    /// Overwrite existing files in the output directory.
     #[arg(long, short)]
     pub(crate) force: bool,
     /// Keep generated content digests and JavaScript module metadata in `deployment.toml`.
@@ -201,12 +201,16 @@ pub(crate) struct AdminArgs {
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Admin {
+    /// Delete or retain execution trees.
     #[command(subcommand)]
     Executions(AdminExecutions),
+    /// Delete or retain inactive deployments.
     #[command(subcommand)]
     Deployments(AdminDeployments),
+    /// Inspect or retain persisted system events.
     #[command(subcommand)]
     Events(AdminEvents),
+    /// Inspect persistent storage.
     #[command(subcommand)]
     Storage(AdminStorage),
     /// Print the ID of the current node run.
@@ -221,7 +225,9 @@ pub(crate) enum Admin {
 pub(crate) enum AdminEvents {
     /// Get one persisted system event by ID.
     Get {
+        /// System event ID.
         event_id: SystemEventId,
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
@@ -230,6 +236,7 @@ pub(crate) enum AdminEvents {
         /// Only show events emitted by this node run.
         #[arg(long)]
         node_run_id: Option<NodeRunId>,
+        /// Only show events of this level: `debug`, `info`, `warning` or `error`.
         #[arg(long)]
         level: Option<String>,
         /// Only show events whose code starts with this prefix, e.g. `maintenance.gc`.
@@ -241,17 +248,22 @@ pub(crate) enum AdminEvents {
         /// Only show events created before this RFC 3339 time.
         #[arg(long)]
         to: Option<jiff::Timestamp>,
+        /// Maximum number of events to show.
         #[arg(long, default_value_t = 100)]
         limit: u32,
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
     /// Retain system events newer than the configured maximum age.
     Retain {
+        /// Delete events older than this age, e.g. `30d`.
         #[arg(long, value_parser = parse_retention_age)]
         max_age: std::time::Duration,
+        /// Number of items deleted per batch.
         #[arg(long, default_value_t = 1000)]
         batch_size: u32,
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
@@ -261,6 +273,7 @@ pub(crate) enum AdminEvents {
 pub(crate) enum AdminStorage {
     /// Show persistent storage usage and record counts.
     Show {
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
@@ -270,27 +283,34 @@ pub(crate) enum AdminStorage {
 pub(crate) enum AdminExecutions {
     /// Delete one or more terminal top-level executions and their derived trees.
     Delete {
+        /// Top-level execution IDs.
         #[arg(required = true, num_args = 1..)]
         execution_ids: Vec<ExecutionId>,
         /// Delete non-terminal trees unless their roots belong to the active deployment.
         #[arg(long)]
         force: bool,
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
     /// Retain top-level execution trees by count or age.
     Retain {
+        /// Keep this many of the newest, deleting the rest.
         #[arg(long, required_unless_present = "max_age", conflicts_with = "max_age")]
         count: Option<u32>,
+        /// Delete what is older than this age, e.g. `30d`.
         #[arg(long, value_parser = parse_retention_age)]
         max_age: Option<std::time::Duration>,
+        /// Number of items deleted per batch.
         #[arg(long, default_value_t = 100)]
         batch_size: u32,
         /// Delete non-terminal trees unless their roots belong to the active deployment.
         #[arg(long)]
         force: bool,
+        /// Only report what would be deleted.
         #[arg(long)]
         dry_run: bool,
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
@@ -300,31 +320,40 @@ pub(crate) enum AdminExecutions {
 pub(crate) enum AdminDeployments {
     /// Delete one or more inactive deployments.
     Delete {
+        /// Inactive deployment IDs.
         #[arg(required = true, num_args = 1..)]
         deployment_ids: Vec<DeploymentId>,
+        /// Also delete execution trees of the deleted deployments.
         #[arg(long)]
         delete_executions: bool,
         /// Delete non-terminal trees unless their roots belong to the active deployment.
         #[arg(long, requires = "delete_executions")]
         force: bool,
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
     /// Retain inactive deployments by count or age; active and enqueued deployments are kept.
     Retain {
+        /// Keep this many of the newest, deleting the rest.
         #[arg(long, required_unless_present = "max_age", conflicts_with = "max_age")]
         count: Option<u32>,
+        /// Delete what is older than this age, e.g. `30d`.
         #[arg(long, value_parser = parse_retention_age)]
         max_age: Option<std::time::Duration>,
+        /// Also delete execution trees of the deleted deployments.
         #[arg(long)]
         delete_executions: bool,
         /// Delete non-terminal trees unless their roots belong to the active deployment.
         #[arg(long, requires = "delete_executions")]
         force: bool,
+        /// Number of items deleted per batch.
         #[arg(long, default_value_t = 100)]
         batch_size: u32,
+        /// Only report what would be deleted.
         #[arg(long)]
         dry_run: bool,
+        /// Output as JSON instead of human-readable text.
         #[arg(long)]
         json: bool,
     },
@@ -423,7 +452,7 @@ pub(crate) enum Deployment {
     Show(DeploymentShow),
     Pull(DeploymentPull),
     Digest(DeploymentDigest),
-    /// Alias for `server verify --skip-db --deployment <PATH>`.
+    /// Compile and check a local deployment without app/server config, runtime values or database.
     Verify(DeploymentVerifyArgs),
 }
 
@@ -707,8 +736,6 @@ pub(crate) enum Generate {
         server_config: Option<PathBuf>,
     },
     /// Print a prompt context for authoring an Obelisk application with a coding agent.
-    ///
-    /// Usage: obelisk generate prompt description of what to build | claude
     ///
     /// Example:
     ///   obelisk generate prompt Create a daily task that monitors GitHub org obeli-sk | claude
@@ -1179,7 +1206,7 @@ pub(crate) enum Execution {
         #[arg(short, long)]
         json: bool,
     },
-    /// Request cancellation of a running activity or pending delay.
+    /// Cancel an activity, a cancellable workflow, or a pending delay.
     Cancel(CancelCommand),
     /// Pause a workflow execution or a pending delay.
     Pause {
@@ -1384,7 +1411,7 @@ impl std::str::FromStr for ExecutionIdOrDelayId {
 #[command()]
 #[expect(clippy::doc_markdown)]
 pub(crate) struct CancelCommand {
-    /// Execution id of an activity (E_01...) or a delay request (Delay_01...)
+    /// Execution ID of an activity or cancellable workflow (E_01...) or a delay request (Delay_01...)
     #[arg(value_name = "ID")]
     pub(crate) id: ExecutionIdOrDelayId,
     /// Output the outcome as JSON.
@@ -2093,7 +2120,7 @@ pub(crate) enum CloudApp {
         selected: SelectedApp,
         #[command(flatten)]
         pull: AppPull,
-        /// After pulling the files, also run `cloud app db pull --output DIR`.
+        /// After pulling the files, also run `cloud app db pull --output DIR`, passing `--force` along.
         #[arg(long, value_name = "DIR", num_args = 0..=1)]
         #[expect(clippy::option_option, reason = "clap's optional-value flag")]
         db: Option<Option<PathBuf>>,
@@ -2113,7 +2140,7 @@ pub(crate) enum CloudApp {
         #[command(flatten)]
         command_id: CloudCommandId,
     },
-    /// Show the app's state, endpoints, Machine and API health.
+    /// Show the app's state, endpoints, VM and API health.
     Status {
         #[command(flatten)]
         selected: SelectedApp,
@@ -2121,7 +2148,7 @@ pub(crate) enum CloudApp {
         #[arg(short = 'a', long)]
         app_config: Option<PathBuf>,
     },
-    /// List recent lifecycle and Machine events, newest first.
+    /// List recent lifecycle and VM events, newest first.
     Events {
         #[command(flatten)]
         selected: SelectedApp,
@@ -2129,7 +2156,7 @@ pub(crate) enum CloudApp {
         #[arg(short = 'n', long, default_value_t = 5, value_parser = clap::value_parser!(u8).range(1..=50))]
         limit: u8,
     },
-    /// Show the logs of the app's Machines, oldest first; Fly keeps about a week.
+    /// Show the logs of the app's VMs, oldest first; logs are kept for about a week.
     Logs {
         #[command(flatten)]
         selected: SelectedApp,
