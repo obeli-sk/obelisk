@@ -2049,6 +2049,27 @@ pub(crate) enum CloudAuth {
     },
 }
 
+#[derive(Debug, Clone, Copy, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CloudTokenAccess {
+    /// Inspect apps, deployments, executions and drafts.
+    Read,
+    /// Also stage drafts, upload deployments and run executions; cannot apply.
+    Write,
+    /// Also apply, enable, disable, stage secrets and delete history.
+    Full,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CloudTokenPermission {
+    CreateApps,
+    DeleteApps,
+    ManageTokens,
+    LlmSettings,
+    AccountRead,
+}
+
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum CloudToken {
     /// Create a token; defaults to account-wide access, including future apps.
@@ -2068,6 +2089,13 @@ pub(crate) enum CloudToken {
         /// Absolute expiry in RFC 3339 format. Defaults to the parent token's expiry.
         #[arg(long)]
         expires_at: Option<jiff::Timestamp>,
+        /// Access to the apps in scope. Defaults to full.
+        #[arg(long, value_enum)]
+        access: Option<CloudTokenAccess>,
+        /// Account permissions, comma separated. Defaults to all of them for an account-wide
+        /// token and none for a token restricted with --scope.
+        #[arg(long, value_enum, value_delimiter = ',', value_name = "PERMISSIONS")]
+        allow: Option<Vec<CloudTokenPermission>>,
     },
     List {
         /// Include revoked tokens.

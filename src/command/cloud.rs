@@ -608,7 +608,8 @@ async fn token_command(
             force,
             scope,
             expires_at,
-            ..
+            access,
+            allow,
         } => {
             use std::io::{ErrorKind, Write as _};
             match output.symlink_metadata() {
@@ -641,11 +642,19 @@ async fn token_command(
                     token_expiry_text(limit)
                 );
             }
+            let mut body = json!({"name":name,"global":scope.is_empty(),"apps":scope,"expires_at":expires_at.or(parent_expiry)});
+            // Omitted grants take the server's defaults.
+            if let Some(access) = access {
+                body["access"] = json!(access);
+            }
+            if let Some(allow) = allow {
+                body["permissions"] = json!(allow);
+            }
             let mut value = client
                 .request(
                     Method::POST,
                     &path,
-                    Some(json!({"name":name,"global":scope.is_empty(),"apps":scope,"expires_at":expires_at.or(parent_expiry)})),
+                    Some(body),
                     Kind::Read,
                 )
                 .await
