@@ -1208,7 +1208,7 @@ pub(crate) enum Execution {
     },
     /// Cancel an activity, a cancellable workflow, or a pending delay.
     Cancel(CancelCommand),
-    /// Pause a workflow execution or a pending delay.
+    /// Pause a workflow, an activity that is not running, or a pending delay.
     Pause {
         /// Execution ID (`E_01`...) or delay ID (`Delay_01`...) to pause.
         #[arg(value_name = "ID")]

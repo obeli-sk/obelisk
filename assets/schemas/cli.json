@@ -608,7 +608,7 @@
                 },
                 {
                   "name": "pause",
-                  "about": "Pause a workflow execution or a pending delay",
+                  "about": "Pause a workflow, an activity that is not running, or a pending delay",
                   "options": [
                     {
                       "name": "--json",
@@ -2006,7 +2006,7 @@
         },
         {
           "name": "pause",
-          "about": "Pause a workflow execution or a pending delay",
+          "about": "Pause a workflow, an activity that is not running, or a pending delay",
           "options": [
             {
               "name": "--json",
