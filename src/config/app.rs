@@ -144,9 +144,12 @@ pub(crate) fn validate_local_app_name(name: &str) -> anyhow::Result<()> {
 /// Error context for an invalid `app_name` read from `path`.
 pub(crate) fn generate_app_name_hint(path: &std::path::Path) -> String {
     let command = if path == std::path::Path::new("app.toml") {
-        "obelisk generate app-name".to_owned()
+        "obelisk generate app-name --update-app-config".to_owned()
     } else {
-        format!("obelisk generate app-name -a {}", path.display())
+        format!(
+            "obelisk generate app-name --update-app-config {}",
+            path.display()
+        )
     };
     format!(
         "invalid `app_name` in {}; set a random one with `{command}`",

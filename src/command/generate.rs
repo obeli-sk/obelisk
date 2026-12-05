@@ -227,14 +227,9 @@ impl Generate {
                 print_generated_path_statuses(&results, json)?;
                 Ok(())
             }
-            Generate::AppName {
-                app_config,
-                print_only,
-            } => {
+            Generate::AppName { update_app_config } => {
                 let name = app_name::random();
-                if !print_only
-                    && let Some(path) = crate::config::app::resolve_app_config(app_config)?
-                {
+                if let Some(path) = update_app_config {
                     let text = tokio::fs::read_to_string(&path)
                         .await
                         .with_context(|| format!("cannot read app config {}", path.display()))?;
