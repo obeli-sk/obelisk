@@ -117,6 +117,8 @@ pub fn set_up() {
 
         std::panic::set_hook(Box::new(utils::panic_hook::tracing_panic_hook));
 
+        // rustls 0.23.48 deprecated the ring provider (no post-quantum kx); we keep ring deliberately.
+        #[expect(deprecated)]
         rustls::crypto::ring::default_provider()
             .install_default()
             .expect("default tls provider must be installed");

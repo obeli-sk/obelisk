@@ -449,6 +449,8 @@ fn verify_dev_resolves_internal_http_server_url() {
 
 #[tokio::test]
 async fn dev_controls_token_disclosure_and_internal_without_disabling_api_auth() {
+    // rustls 0.23.48 deprecated the ring provider (no post-quantum kx); we keep ring deliberately.
+    #[expect(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .unwrap();
