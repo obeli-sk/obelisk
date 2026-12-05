@@ -2,6 +2,7 @@
 
 use crate::config::server::{OidcProviderConfig, validate_oidc_url};
 use anyhow::{Context as _, ensure};
+use aws_lc_rs::signature as crypto_sig;
 use jsonwebtoken::{
     Algorithm, AlgorithmFamily, DecodingKey, DecodingKeyKind, Validation,
     crypto::{CryptoProvider, JwkUtils, JwtVerifier},
@@ -9,7 +10,6 @@ use jsonwebtoken::{
     jwk::JwkSet,
     signature,
 };
-use ring::signature as ring_sig;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::{
@@ -347,74 +347,74 @@ fn describe_error(kind: &ErrorKind) -> Cow<'static, str> {
     }
 }
 
-/// `jsonwebtoken` is built without a crypto backend; verification uses `ring`, already used by rustls.
-static RING_PROVIDER: CryptoProvider = CryptoProvider {
+/// `jsonwebtoken` is built without a crypto backend; verification uses `aws-lc-rs`, already used by rustls.
+static JWT_PROVIDER: CryptoProvider = CryptoProvider {
     signer_factory: |_, _| Err(ErrorKind::InvalidAlgorithm.into()),
-    verifier_factory: ring_verifier,
+    verifier_factory: crypto_verifier,
     jwk_utils: JwkUtils::new_unimplemented(),
 };
 
 fn install_crypto_provider() -> anyhow::Result<()> {
-    match RING_PROVIDER.install_default() {
+    match JWT_PROVIDER.install_default() {
         Ok(()) => Ok(()),
-        Err(existing) if std::ptr::eq(existing, &raw const RING_PROVIDER) => Ok(()),
+        Err(existing) if std::ptr::eq(existing, &raw const JWT_PROVIDER) => Ok(()),
         Err(_) => anyhow::bail!("another JWT crypto provider is already installed"),
     }
 }
 
 #[derive(Clone, Copy)]
-enum RingAlgorithm {
-    Rsa(&'static ring_sig::RsaParameters),
-    Other(&'static dyn ring_sig::VerificationAlgorithm),
+enum CryptoAlgorithm {
+    Rsa(&'static crypto_sig::RsaParameters),
+    Other(&'static dyn crypto_sig::VerificationAlgorithm),
 }
 
-struct RingVerifier {
+struct JwtSignatureVerifier {
     alg: Algorithm,
-    ring_alg: RingAlgorithm,
+    crypto_alg: CryptoAlgorithm,
     key: DecodingKey,
 }
 
 /// Only asymmetric algorithms; `none` and HMAC are rejected.
-fn ring_verifier(
+fn crypto_verifier(
     alg: &Algorithm,
     key: &DecodingKey,
 ) -> jsonwebtoken::errors::Result<Box<dyn JwtVerifier>> {
-    let (family, ring_alg) = match alg {
+    let (family, crypto_alg) = match alg {
         Algorithm::RS256 => (
             AlgorithmFamily::Rsa,
-            RingAlgorithm::Rsa(&ring_sig::RSA_PKCS1_2048_8192_SHA256),
+            CryptoAlgorithm::Rsa(&crypto_sig::RSA_PKCS1_2048_8192_SHA256),
         ),
         Algorithm::RS384 => (
             AlgorithmFamily::Rsa,
-            RingAlgorithm::Rsa(&ring_sig::RSA_PKCS1_2048_8192_SHA384),
+            CryptoAlgorithm::Rsa(&crypto_sig::RSA_PKCS1_2048_8192_SHA384),
         ),
         Algorithm::RS512 => (
             AlgorithmFamily::Rsa,
-            RingAlgorithm::Rsa(&ring_sig::RSA_PKCS1_2048_8192_SHA512),
+            CryptoAlgorithm::Rsa(&crypto_sig::RSA_PKCS1_2048_8192_SHA512),
         ),
         Algorithm::PS256 => (
             AlgorithmFamily::Rsa,
-            RingAlgorithm::Rsa(&ring_sig::RSA_PSS_2048_8192_SHA256),
+            CryptoAlgorithm::Rsa(&crypto_sig::RSA_PSS_2048_8192_SHA256),
         ),
         Algorithm::PS384 => (
             AlgorithmFamily::Rsa,
-            RingAlgorithm::Rsa(&ring_sig::RSA_PSS_2048_8192_SHA384),
+            CryptoAlgorithm::Rsa(&crypto_sig::RSA_PSS_2048_8192_SHA384),
         ),
         Algorithm::PS512 => (
             AlgorithmFamily::Rsa,
-            RingAlgorithm::Rsa(&ring_sig::RSA_PSS_2048_8192_SHA512),
+            CryptoAlgorithm::Rsa(&crypto_sig::RSA_PSS_2048_8192_SHA512),
         ),
         Algorithm::ES256 => (
             AlgorithmFamily::Ec,
-            RingAlgorithm::Other(&ring_sig::ECDSA_P256_SHA256_FIXED),
+            CryptoAlgorithm::Other(&crypto_sig::ECDSA_P256_SHA256_FIXED),
         ),
         Algorithm::ES384 => (
             AlgorithmFamily::Ec,
-            RingAlgorithm::Other(&ring_sig::ECDSA_P384_SHA384_FIXED),
+            CryptoAlgorithm::Other(&crypto_sig::ECDSA_P384_SHA384_FIXED),
         ),
         Algorithm::EdDSA => (
             AlgorithmFamily::Ed,
-            RingAlgorithm::Other(&ring_sig::ED25519),
+            CryptoAlgorithm::Other(&crypto_sig::ED25519),
         ),
         Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512 => {
             return Err(ErrorKind::InvalidAlgorithm.into());
@@ -423,34 +423,34 @@ fn ring_verifier(
     if key.family() != family {
         return Err(ErrorKind::InvalidKeyFormat.into());
     }
-    Ok(Box::new(RingVerifier {
+    Ok(Box::new(JwtSignatureVerifier {
         alg: *alg,
-        ring_alg,
+        crypto_alg,
         key: key.clone(),
     }))
 }
 
-impl signature::Verifier<Vec<u8>> for RingVerifier {
+impl signature::Verifier<Vec<u8>> for JwtSignatureVerifier {
     fn verify(&self, msg: &[u8], signature: &Vec<u8>) -> Result<(), signature::Error> {
-        let result = match (self.key.kind(), self.ring_alg) {
-            (DecodingKeyKind::RsaModulusExponent { n, e }, RingAlgorithm::Rsa(params)) => {
-                ring_sig::RsaPublicKeyComponents { n, e }.verify(params, msg, signature)
+        let result = match (self.key.kind(), self.crypto_alg) {
+            (DecodingKeyKind::RsaModulusExponent { n, e }, CryptoAlgorithm::Rsa(params)) => {
+                crypto_sig::RsaPublicKeyComponents { n, e }.verify(params, msg, signature)
             }
-            (DecodingKeyKind::SecretOrDer(der), RingAlgorithm::Rsa(params)) => {
-                ring_sig::UnparsedPublicKey::new(params, der).verify(msg, signature)
+            (DecodingKeyKind::SecretOrDer(der), CryptoAlgorithm::Rsa(params)) => {
+                crypto_sig::UnparsedPublicKey::new(params, der).verify(msg, signature)
             }
-            (DecodingKeyKind::SecretOrDer(bytes), RingAlgorithm::Other(alg)) => {
-                ring_sig::UnparsedPublicKey::new(alg, bytes).verify(msg, signature)
+            (DecodingKeyKind::SecretOrDer(bytes), CryptoAlgorithm::Other(alg)) => {
+                crypto_sig::UnparsedPublicKey::new(alg, bytes).verify(msg, signature)
             }
-            (DecodingKeyKind::RsaModulusExponent { .. }, RingAlgorithm::Other(_)) => {
-                Err(ring::error::Unspecified)
+            (DecodingKeyKind::RsaModulusExponent { .. }, CryptoAlgorithm::Other(_)) => {
+                Err(aws_lc_rs::error::Unspecified)
             }
         };
         result.map_err(|_| signature::Error::new())
     }
 }
 
-impl JwtVerifier for RingVerifier {
+impl JwtVerifier for JwtSignatureVerifier {
     fn algorithm(&self) -> Algorithm {
         self.alg
     }

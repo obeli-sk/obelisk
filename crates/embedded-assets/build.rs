@@ -113,9 +113,7 @@ fn read_reference(version_path: &Path) -> anyhow::Result<oci_client::Reference> 
 /// Pull the single WASM layer of a pinned image and verify it against the layer digest.
 async fn pull_wasm_layer(reference: &oci_client::Reference) -> anyhow::Result<Vec<u8>> {
     // Match Obelisk's reqwest setup, ignoring the error if another dependency installed a provider.
-    // rustls 0.23.48 deprecated the ring provider (no post-quantum kx); we keep ring deliberately.
-    #[expect(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client = WasmClient::new(oci_client::Client::default());
     let (mut manifest, _config, _digest) = client
         .pull_manifest_and_config(reference, &RegistryAuth::Anonymous)
