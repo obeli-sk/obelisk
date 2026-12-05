@@ -1,9 +1,9 @@
 use super::*;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use ring::{
+use aws_lc_rs::{
     rand::SystemRandom,
-    signature::{self as ring_sig, KeyPair as _},
+    signature::{self as crypto_sig, KeyPair as _},
 };
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -20,15 +20,16 @@ struct JwksPause {
 }
 
 enum Signer {
-    Rsa(ring_sig::RsaKeyPair),
-    Ed25519(ring_sig::Ed25519KeyPair),
+    Rsa(crypto_sig::RsaKeyPair),
+    Ed25519(crypto_sig::Ed25519KeyPair),
 }
 
 impl Signer {
     fn jwk(&self, kid: &str) -> Value {
         match self {
             Signer::Rsa(key) => {
-                let components = ring_sig::RsaPublicKeyComponents::<Vec<u8>>::from(key.public());
+                let components =
+                    crypto_sig::RsaPublicKeyComponents::<Vec<u8>>::from(key.public_key());
                 json!({
                     "kid": kid, "kty": "RSA", "alg": "RS256", "use": "sig",
                     "n": URL_SAFE_NO_PAD.encode(components.n),
@@ -54,9 +55,9 @@ impl Signer {
         );
         let signature = match self {
             Signer::Rsa(key) => {
-                let mut signature = vec![0; key.public().modulus_len()];
+                let mut signature = vec![0; key.public_modulus_len()];
                 key.sign(
-                    &ring_sig::RSA_PKCS1_SHA256,
+                    &crypto_sig::RSA_PKCS1_SHA256,
                     &SystemRandom::new(),
                     message.as_bytes(),
                     &mut signature,
@@ -104,7 +105,7 @@ async fn spawn_issuer(ip: &str, jwks: Arc<Mutex<Value>>, pause: Arc<JwksPause>) 
 async fn api_auth_should_accept_oidc_tokens() {
     let ip = test_addr!(191);
     let rsa = Signer::Rsa(
-        ring_sig::RsaKeyPair::from_der(include_bytes!("oidc_rsa_test_key.der")).unwrap(),
+        crypto_sig::RsaKeyPair::from_der(include_bytes!("oidc_rsa_test_key.der")).unwrap(),
     );
     let jwks = Arc::new(Mutex::new(json!({"keys": [rsa.jwk("rsa-1")]})));
     let pause = Arc::new(JwksPause::default());
@@ -226,8 +227,8 @@ async fn api_auth_should_accept_oidc_tokens() {
     // Key rotation: a new `kid` triggers a JWKS refresh once the rate limit allows.
     let rng = SystemRandom::new();
     let ed25519 = Signer::Ed25519(
-        ring_sig::Ed25519KeyPair::from_pkcs8(
-            ring_sig::Ed25519KeyPair::generate_pkcs8(&rng)
+        crypto_sig::Ed25519KeyPair::from_pkcs8(
+            crypto_sig::Ed25519KeyPair::generate_pkcs8(&rng)
                 .unwrap()
                 .as_ref(),
         )
@@ -253,7 +254,7 @@ async fn http_server_oidc_authenticates_and_passes_only_verified_claims() {
             JsRuntime::V8 => test_addr!(251),
         };
         let signer = Signer::Rsa(
-            ring_sig::RsaKeyPair::from_der(include_bytes!("oidc_rsa_test_key.der")).unwrap(),
+            crypto_sig::RsaKeyPair::from_der(include_bytes!("oidc_rsa_test_key.der")).unwrap(),
         );
         let issuer = spawn_issuer(
             &ip,
@@ -388,7 +389,7 @@ routes = ["/echo"]
 async fn http_server_api_auth_accepts_api_credentials() {
     let ip = test_addr!(253);
     let signer = Signer::Rsa(
-        ring_sig::RsaKeyPair::from_der(include_bytes!("oidc_rsa_test_key.der")).unwrap(),
+        crypto_sig::RsaKeyPair::from_der(include_bytes!("oidc_rsa_test_key.der")).unwrap(),
     );
     let issuer = spawn_issuer(
         &ip,

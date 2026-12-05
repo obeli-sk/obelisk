@@ -58,8 +58,8 @@ rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
 rpassword.workspace = true
-ring.workspace = true
-rustls.workspace = true # Enable ring crypto provider for rustls (instead of aws-lc-rs)
+aws-lc-rs.workspace = true
+rustls.workspace = true # Enable aws-lc-rs crypto provider for rustls
 schemars.workspace = true
 secrecy.workspace = true
 semver.workspace = true
@@ -311,16 +311,17 @@ oci-wasm = { version = "0.6.0", default-features = false } # Dependent on matchi
 quote = "1"
 rand = "0.9" # postgres-protocol pulls rand 0.10; obelisk stays on 0.9 (0.10 reorganized the Rng traits)
 regex = "1.13"
-refinery = { version = "0.10.0", default-features = false, features = ["rusqlite", "tokio-postgres-rustls"] }
+refinery = { version = "0.10.0", default-features = false, features = ["rusqlite"] }
 reqwest = { version = "0.13", default-features = false, features = [
     "json",
     "multipart",
     "rustls-no-provider",
 ] }
-ring = "0.17" # Verifies OIDC JWTs (jsonwebtoken has no crypto backend enabled)
+aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws-lc-sys", "ring-io"] } # Verifies OIDC JWTs (jsonwebtoken has no crypto backend enabled)
 rustls = { version = "0.23", default-features = false, features = [
+    "aws_lc_rs",
     "logging",
-    "ring",
+    "prefer-post-quantum",
     "std",
     "tls12",
 ] }
@@ -347,7 +348,7 @@ syn = { version = "3", features = ["full"] }
 tempfile = "3.27"
 thiserror = "2.0"
 tokio-postgres = { version = "0.7.19", features = ["with-jiff-0_2", "with-serde_json-1"] }
-tokio-postgres-rustls = "0.13"
+tokio-postgres-rustls = "0.14"
 tokio = { version = "1", features = [
     "fs",
     "io-util",
@@ -411,7 +412,7 @@ wstd = "0.6.8"
 opentelemetry = "0.33.1"
 opentelemetry_sdk = { version = "0.33.1", features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = [
-    "tls-ring",
+    "tls-aws-lc",
     "tls-roots",
     "grpc-tonic",
     "trace",
