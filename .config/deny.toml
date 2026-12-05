@@ -39,9 +39,7 @@ skip = [
     { name = "thiserror", version = "1" },
     { name = "thiserror-impl", version = "1" },
     { name = "wast", version = "35" },
-    # ring (via tokio-postgres-rustls) uses getrandom 0.2
-    { name = "getrandom", version = "0.2" },
-    # aws-lc-rs ring-io uses untrusted 0.7; ring and rustls-webpki use 0.9
+    # aws-lc-rs ring-io uses untrusted 0.7; rustls-webpki uses 0.9
     { name = "untrusted", version = "0.7" },
     # rand 0.9 uses getrandom 0.3; we directly depend on getrandom 0.4
     { name = "getrandom", version = "0.3" },
