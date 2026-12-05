@@ -37,6 +37,8 @@ use tracing::{info, warn};
 static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 fn main() -> Result<(), anyhow::Error> {
+    // rustls 0.23.48 deprecated the ring provider (no post-quantum kx); we keep ring deliberately.
+    #[expect(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("default tls provider must be installed");
