@@ -6,14 +6,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0-rc.22](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.21...v0.43.0-rc.22)
+
+This release candidate makes group fsync the SQLite default, lets `cloud token new` create
+read-only or write tokens with selected account permissions, and lets `OBELISK_APP_NAME` override
+the app name when running a server locally.
+
+### Added
+
+- *(cloud)* `cloud token new --access read|write|full` sets the token's access to the apps in
+  scope, and `--allow` takes a comma-separated list of account permissions (`create-apps`,
+  `delete-apps`, `manage-tokens`, `llm-settings`, `account-read`). By default a token has full
+  access, with every account permission when account-wide and none when restricted with
+  `--scope`. Token output shows the access and permissions.
+  [#1447](https://github.com/obeli-sk/obelisk/pull/1447)
+
 ### Changed
 
-- *(sqlite)* `database.sqlite.fsync` defaults to `group`: commits share one WAL fsync, which runs
-  before anything is revealed outside of the server. A power loss or OS crash can roll back only
-  commits that were not revealed, though log lines, traces and metrics may already mention them.
-  Configurations setting `pragma.synchronous` must now add `fsync = "commit"`.
-- *(cli)* `obelisk generate app-name` only prints the name. Pass `--update-app-config [PATH]`
-  (default `./app.toml`) to also set `app_name`; `--app-config` and `--print-only` are removed.
+- **Breaking:** *(sqlite)* `database.sqlite.fsync` defaults to `group`: commits share one WAL
+  fsync, which runs before anything is revealed outside of the server. A power loss or OS crash
+  can roll back only commits that were not revealed, though log lines, traces and metrics may
+  already mention them. Configurations setting `pragma.synchronous` must now add
+  `fsync = "commit"`. [#1437](https://github.com/obeli-sk/obelisk/pull/1437)
+- **Breaking:** *(cli)* `obelisk generate app-name` only prints the name. Pass
+  `--update-app-config [PATH]` (default `./app.toml`) to also set `app_name`; `--app-config` and
+  `--print-only` are removed. [#1444](https://github.com/obeli-sk/obelisk/pull/1444)
+- *(server)* `OBELISK_APP_NAME` overrides the `app_name` of app.toml in `server run` and
+  `server verify` instead of failing on a mismatch, as in `cloud app` commands. The file is not
+  modified. [#1440](https://github.com/obeli-sk/obelisk/pull/1440)
+- *(server)* Startup errors explain missing configuration: an `http-server-url` naming an
+  http_server absent from server.toml says to add the table and pass `--server-config`, and an
+  `[[outbound_http.allowed_host]]` rule whose environment variable is missing names the rule and
+  the cloud integration that supplies the variable in the cloud.
+  [#1438](https://github.com/obeli-sk/obelisk/pull/1438)
+  [#1441](https://github.com/obeli-sk/obelisk/pull/1441)
+- *(server)* TLS uses the aws-lc-rs crypto provider instead of ring, preferring the post-quantum
+  X25519MLKEM768 key exchange; this covers outbound HTTP, OTLP export and OIDC token
+  verification. [#1446](https://github.com/obeli-sk/obelisk/pull/1446)
+- *(build)* Cross builds use zig 0.17 and cargo-zigbuild 0.24.1; Rust dependencies are updated.
+  [#1443](https://github.com/obeli-sk/obelisk/pull/1443)
+  [#1446](https://github.com/obeli-sk/obelisk/pull/1446)
+
+### Fixed
+
+- *(cli)* Corrected inaccurate and missing `--help` text.
+  [#1445](https://github.com/obeli-sk/obelisk/pull/1445)
 
 ## [0.43.0-rc.21](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.20...v0.43.0-rc.21)
 
@@ -63,9 +100,6 @@ status` and `cloud events` report on the account, and `cloud app new` only creat
   command instead of failing on a mismatch; the local file is not modified. Only a name taken
   from the file is validated as a cloud app name.
   [#1418](https://github.com/obeli-sk/obelisk/pull/1418)
-- *(server)* `OBELISK_APP_NAME` overrides the `app_name` of app.toml in `server run` and
-  `server verify` instead of failing on a mismatch, as in `cloud app` commands. The file is not
-  modified.
 - **Breaking:** *(server)* Outbound HTTP requests that set an `Obelisk-Int-*` header are denied, with an
   `outbound_http.denied` system event whose `rejected_by` is `reserved_header`. The prefix is
   reserved for headers Obelisk sends to integrations.
