@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before anything is revealed outside of the server. A power loss or OS crash can roll back only
   commits that were not revealed, though log lines, traces and metrics may already mention them.
   Configurations setting `pragma.synchronous` must now add `fsync = "commit"`.
+- *(cli)* `obelisk generate app-name` only prints the name. Pass `--update-app-config [PATH]`
+  (default `./app.toml`) to also set `app_name`; `--app-config` and `--print-only` are removed.
 
 ## [0.43.0-rc.21](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.20...v0.43.0-rc.21)
 
