@@ -199,6 +199,24 @@ impl Client {
         } else {
             None
         };
+        // Secret values the request carries, scrubbed from its error message.
+        let secrets: Vec<String> = match (&body, kind) {
+            (Some(Body::Json(body)), Kind::SecretCommand(_)) => body["secrets"]
+                .as_object()
+                .into_iter()
+                .flat_map(|secrets| secrets.values())
+                .filter_map(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            (Some(Body::Json(body)), Kind::Secret) => body["value"]
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
         match body {
             Some(Body::Json(body)) => request = request.json(&body),
             Some(Body::Toml(text)) => {
@@ -222,7 +240,8 @@ impl Client {
                     },
                 )
             })?;
-        self.response(response, kind, command_id).await
+        self.redacted_response(response, kind, command_id, &secrets)
+            .await
     }
     async fn lookup_app(&self, name: &str) -> anyhow::Result<Option<Value>> {
         self.optional(&["v1", "apps", name]).await
@@ -284,12 +303,39 @@ impl Client {
         kind: Kind,
         command_id: Option<ExecutionIdTopLevel>,
     ) -> anyhow::Result<Value> {
+        self.redacted_response(response, kind, command_id, &[])
+            .await
+    }
+    /// `secrets` are values the request carried, kept out of its error message.
+    async fn redacted_response(
+        &self,
+        response: reqwest::Response,
+        kind: Kind,
+        command_id: Option<ExecutionIdTopLevel>,
+        secrets: &[String],
+    ) -> anyhow::Result<Value> {
         let status = response.status();
         if !status.is_success() {
-            if matches!(kind, Kind::Secret) {
-                bail!("Cloud secret operation failed: HTTP {status}");
-            }
             let body = response.text().await.unwrap_or_default();
+            // Requests carrying secrets show only the server's message, never the raw body, even
+            // with --verbose, and not even that when it echoes one of the secrets.
+            let scrubbed = || {
+                let message = output::error_message(&body);
+                if secrets
+                    .iter()
+                    .any(|secret| message.contains(secret.as_str()))
+                {
+                    "Cloud request failed".to_owned()
+                } else {
+                    message
+                }
+            };
+            if matches!(kind, Kind::Secret) {
+                bail!(
+                    "Cloud secret operation failed: {} (HTTP {status})",
+                    scrubbed()
+                );
+            }
             if status == reqwest::StatusCode::CONFLICT
                 && serde_json::from_str::<Value>(&body)
                     .is_ok_and(|body| body["code"] == "app_name_taken")
@@ -298,7 +344,8 @@ impl Client {
             }
             if matches!(kind, Kind::SecretCommand(_)) {
                 bail!(
-                    "Cloud app creation failed: HTTP {status}. Command ID: {}",
+                    "Cloud app creation failed: {} (HTTP {status}). Command ID: {}",
+                    scrubbed(),
                     command_id.expect("Creation command ID")
                 );
             }
@@ -1663,6 +1710,8 @@ mod tests {
     struct Requests {
         received: Vec<(String, Value)>,
         error: bool,
+        /// Answers every request with HTTP 400 and this `error` message.
+        error_json: Option<&'static str>,
         redirect: bool,
         api_url: Option<String>,
         drafts: MockDrafts,
@@ -1827,6 +1876,13 @@ mod tests {
         }
         if state.error {
             return (axum::http::StatusCode::CONFLICT, "DO-NOT-ECHO-SECRET").into_response();
+        }
+        if let Some(error) = state.error_json {
+            return (
+                axum::http::StatusCode::BAD_REQUEST,
+                axum::Json(json!({ "error": error })),
+            )
+                .into_response();
         }
         if let Some(path) = uri.path().strip_prefix("/prefix/v1/apps/demo/")
             && let Some(result) = state.drafts.route(&method, path, if_match(&headers), &body)
@@ -2767,6 +2823,45 @@ mod tests {
         assert!(error.to_string().contains("Command ID"));
         assert!(!error.to_string().contains("DO-NOT-ECHO-SECRET"));
         state.lock().unwrap().error = false;
+        // The server's reason for refusing a creation is shown, unless it echoes a secret.
+        let create = || {
+            client.request(
+                Method::POST,
+                &["v1", "apps"],
+                Some(json!({"app_name":"demo","secrets":{"KEY":"DO-NOT-ECHO-SECRET"}})),
+                Kind::SecretCommand(None),
+            )
+        };
+        state.lock().unwrap().error_json =
+            Some("The Free plan allows up to 256 MiB of memory per app");
+        let error = create().await.unwrap_err().to_string();
+        assert!(
+            error.contains("The Free plan allows up to 256 MiB of memory per app (HTTP 400"),
+            "{error}"
+        );
+        assert!(error.contains("Command ID"), "{error}");
+        state.lock().unwrap().error_json = Some("Rejected DO-NOT-ECHO-SECRET");
+        let error = create().await.unwrap_err().to_string();
+        assert!(!error.contains("DO-NOT-ECHO-SECRET"), "{error}");
+        assert!(error.contains("Cloud request failed (HTTP 400"), "{error}");
+        // Likewise for a secret edit.
+        let set = || {
+            client.app(
+                "demo",
+                Method::PUT,
+                &["secrets", "KEY"],
+                Some(json!({"value":"DO-NOT-ECHO-SECRET"})),
+                Kind::Secret,
+            )
+        };
+        state.lock().unwrap().error_json = Some("Draft changed");
+        let error = set().await.unwrap_err().to_string();
+        assert!(error.contains("Draft changed (HTTP 400"), "{error}");
+        state.lock().unwrap().error_json = Some("Rejected DO-NOT-ECHO-SECRET");
+        let error = set().await.unwrap_err().to_string();
+        assert!(!error.contains("DO-NOT-ECHO-SECRET"), "{error}");
+        assert!(error.contains("Cloud request failed (HTTP 400"), "{error}");
+        state.lock().unwrap().error_json = None;
         state.lock().unwrap().redirect = true;
         let error = client
             .app(
