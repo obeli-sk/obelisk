@@ -62,6 +62,68 @@ fn validate_public_http_servers(names: &std::collections::BTreeSet<String>) -> a
     Ok(())
 }
 
+/// Total size of the files integration settings reference, staged in the cloud with app.toml.
+pub(crate) const MAX_INTEGRATION_FILES_BYTES: u64 = 1 << 20;
+
+/// `a/./b/` as `a/b`; `None` for absolute paths, `..` and empty paths.
+pub(crate) fn normalize_relative_path(path: &str) -> Option<String> {
+    if path.starts_with('/') || path.contains('\\') {
+        return None;
+    }
+    let segments: Vec<_> = path
+        .split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect();
+    (!segments.is_empty() && !segments.contains(&"..")).then(|| segments.join("/"))
+}
+
+/// Reads the files that integration settings reference, keyed by their path relative to `base`,
+/// the directory of app.toml. A directory contributes the regular files directly in it.
+pub(crate) async fn read_integration_files(
+    config: &AppConfigToml,
+    base: &std::path::Path,
+) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let mut paths = Vec::new();
+    for (path, dir) in config.integration_file_refs()? {
+        if dir {
+            let mut entries = tokio::fs::read_dir(base.join(&path))
+                .await
+                .with_context(|| format!("Cannot read directory `{path}`"))?;
+            while let Some(entry) = entries.next_entry().await? {
+                if entry.file_type().await?.is_file() {
+                    let name = entry.file_name();
+                    let name = name
+                        .to_str()
+                        .with_context(|| format!("File name in `{path}` is not UTF-8"))?;
+                    paths.push(format!("{path}/{name}"));
+                }
+            }
+        } else {
+            let metadata = tokio::fs::symlink_metadata(base.join(&path))
+                .await
+                .with_context(|| format!("Cannot read `{path}`"))?;
+            ensure!(metadata.is_file(), "`{path}` is not a regular file");
+            paths.push(path);
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    let mut total = 0;
+    for path in paths {
+        let content = tokio::fs::read(base.join(&path))
+            .await
+            .with_context(|| format!("Cannot read `{path}`"))?;
+        total += content.len() as u64;
+        ensure!(
+            total <= MAX_INTEGRATION_FILES_BYTES,
+            "Files referenced by cloud integrations exceed {MAX_INTEGRATION_FILES_BYTES} bytes"
+        );
+        let content =
+            String::from_utf8(content).with_context(|| format!("`{path}` is not UTF-8 text"))?;
+        files.insert(path, content);
+    }
+    Ok(files)
+}
+
 fn deserialize_public_http_servers<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<std::collections::BTreeSet<String>, D::Error> {
@@ -225,6 +287,33 @@ impl AppConfigToml {
             );
         }
         Ok(())
+    }
+
+    /// Paths that `{ dir = "..." }` and `{ file = "..." }` integration settings reference,
+    /// normalized relative to app.toml, with `true` for a directory.
+    pub(crate) fn integration_file_refs(&self) -> anyhow::Result<Vec<(String, bool)>> {
+        let mut refs = Vec::new();
+        for (name, integration) in &self.cloud.integrations {
+            for (key, value) in &integration.settings {
+                let reference = value
+                    .as_object()
+                    .filter(|object| object.len() == 1)
+                    .and_then(|object| {
+                        let (kind, path) = object.iter().next()?;
+                        Some((kind.as_str(), path))
+                    });
+                if let Some((kind @ ("dir" | "file"), path)) = reference {
+                    let path = path
+                        .as_str()
+                        .and_then(normalize_relative_path)
+                        .with_context(|| {
+                            format!("Cloud integration `{name}` `{key}.{kind}` must be a relative path without `..`")
+                        })?;
+                    refs.push((path, kind == "dir"));
+                }
+            }
+        }
+        Ok(refs)
     }
 
     pub(crate) fn validate_local_integrations(

@@ -44,6 +44,11 @@ async fn stage_with_prompt(
     };
     let (name, config) = select_app(app.as_deref(), config.zip(config_path), false).await?;
     let explicit = explicit_values(&values)?;
+    // The deployment and the config it was written against are staged together.
+    ensure!(
+        config.is_some() || !matches!(deployment, Some(DeploymentSource::File(_))),
+        "Staging a deployment manifest needs its app config: ./app.toml not found; pass --app-config"
+    );
     ensure!(
         config.is_some()
             || deployment.is_some()
@@ -124,7 +129,7 @@ async fn stage_with_prompt(
                 id,
                 Method::PUT,
                 &["config"],
-                Some(Body::Toml(config.text)),
+                Some(config.body()),
             )
             .await?;
     }
@@ -275,6 +280,7 @@ mod tests {
             "empty",
             "id",
             "manifest-only",
+            "migrations",
         ] {
             let directory = tempfile::tempdir().unwrap();
             let app_path = directory.path().join("app.toml");
@@ -282,10 +288,20 @@ mod tests {
             let new = scenario.starts_with("new");
             let config = if new {
                 "app_name='demo'\n[secrets]\nKEY={}\n"
+            } else if scenario == "migrations" {
+                "app_name='demo'\n[public_env]\nDATABASE_URL={}\n[cloud.integrations.db]\ntype='sql'\nenv='DATABASE_URL'\nmigrations={dir='./db//migrations/'}\nseed={file='seed.sql'}\n"
             } else {
                 "app_name='demo'\n[cloud]\nmemory.mib=512\n"
             };
             std::fs::write(&app_path, config).unwrap();
+            let migrations = directory.path().join("db/migrations");
+            std::fs::create_dir_all(migrations.join("ignored")).unwrap();
+            std::fs::write(migrations.join("V1__init.sql"), "CREATE TABLE t(id);").unwrap();
+            std::fs::write(
+                directory.path().join("seed.sql"),
+                "INSERT INTO t VALUES (1);",
+            )
+            .unwrap();
             // Without ./deployment.toml an existing app keeps the draft's deployment.
             if !matches!(scenario, "new-without-deployment" | "config-only") {
                 std::fs::write(&deployment_path, "").unwrap();
@@ -340,6 +356,13 @@ mod tests {
                 &deployment_path,
             )
             .await;
+            if scenario == "manifest-only" {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("--app-config"), "{error}");
+                assert!(state.lock().unwrap().calls.is_empty());
+                task.abort();
+                continue;
+            }
             if scenario == "new-without-deployment" {
                 let error = result.unwrap_err().to_string();
                 assert!(error.contains("--empty-deployment"), "{error}");
@@ -360,6 +383,11 @@ mod tests {
                 } else {
                     assert_eq!(draft["app_toml"], config);
                 }
+                // Referenced files travel with app.toml, keyed by normalized paths.
+                let files = (scenario == "migrations").then(|| {
+                    json!({"db/migrations/V1__init.sql":"CREATE TABLE t(id);","seed.sql":"INSERT INTO t VALUES (1);"})
+                });
+                assert_eq!(draft.get("files"), files.as_ref(), "{scenario}");
                 let expected = if scenario == "id" {
                     Some(EXISTING)
                 } else {

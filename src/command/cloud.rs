@@ -12,6 +12,7 @@ use concepts::prefixed_ulid::ExecutionIdTopLevel;
 use reqwest::{Method, Url, header};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::{
     fmt::Write as _,
     io::Read as _,
@@ -488,19 +489,13 @@ impl Client {
         name: &str,
         method: Method,
         suffix: &[&str],
-        app_toml: &str,
+        config: Body,
         kind: Kind,
     ) -> anyhow::Result<Value> {
         let mut path = vec!["v1", "apps", name];
         path.extend_from_slice(suffix);
-        self.send(
-            method,
-            self.url(&path)?,
-            Some(Body::Toml(app_toml.to_owned())),
-            kind,
-            None,
-        )
-        .await
+        self.send(method, self.url(&path)?, Some(config), kind, None)
+            .await
     }
 }
 fn draft_id(draft: &Value) -> anyhow::Result<u64> {
@@ -544,7 +539,8 @@ async fn select_app(
     validate_cloud_app_name(name)?;
     let config = config
         .map(|(config, path)| {
-            let config = LocalConfig::parse(with_app_name(&config.text, name)?)
+            let config = config
+                .renamed(name)
                 .with_context(|| format!("Invalid app config {}", path.display()))?;
             anyhow::Ok((config, path))
         })
@@ -581,6 +577,8 @@ fn config_name(name: &str) -> anyhow::Result<()> {
 struct LocalConfig {
     config: AppConfigToml,
     text: String,
+    /// Files that integration settings reference, keyed by their path relative to app.toml.
+    files: BTreeMap<String, String>,
 }
 impl std::ops::Deref for LocalConfig {
     type Target = AppConfigToml;
@@ -592,15 +590,44 @@ impl LocalConfig {
     fn parse(text: String) -> anyhow::Result<Self> {
         let config: AppConfigToml = toml::from_str(&text)?;
         config.validate_cloud_integrations()?;
-        Ok(Self { config, text })
+        config.integration_file_refs()?;
+        Ok(Self {
+            config,
+            text,
+            files: BTreeMap::new(),
+        })
+    }
+    /// The config with `app_name` set to `name`, keeping the files.
+    fn renamed(&self, name: &str) -> anyhow::Result<Self> {
+        Ok(Self {
+            files: self.files.clone(),
+            ..Self::parse(with_app_name(&self.text, name)?)?
+        })
+    }
+    /// The config PUT body.
+    fn body(&self) -> Body {
+        config_body(&self.text, &self.files)
+    }
+}
+/// app.toml alone as TOML, or with its integration files as `{app_toml, files}`.
+fn config_body(app_toml: &str, files: &BTreeMap<String, String>) -> Body {
+    if files.is_empty() {
+        // backcompat: provisioners before integration files accept only TOML.
+        Body::Toml(app_toml.to_owned())
+    } else {
+        Body::Json(json!({"app_toml": app_toml, "files": files}))
     }
 }
 async fn policy(path: &Path) -> anyhow::Result<LocalConfig> {
     let text = tokio::fs::read_to_string(path)
         .await
         .with_context(|| format!("Cannot read app config {}", path.display()))?;
-    let config = LocalConfig::parse(text)
+    let mut config = LocalConfig::parse(text)
         .with_context(|| format!("Invalid app config {}", path.display()))?;
+    config.files =
+        crate::config::app::read_integration_files(&config, path.parent().unwrap_or(Path::new("")))
+            .await
+            .with_context(|| format!("Invalid app config {}", path.display()))?;
     Ok(config)
 }
 fn token_group(token: &SecretString) -> Option<&str> {
@@ -883,23 +910,37 @@ async fn dispatch(session: &Session, command: Cloud) -> anyhow::Result<()> {
         CloudApp::Stage(args) => stage::stage(session, args).await,
         CloudApp::Db {
             selected,
-            command: CloudDb::Pull { output, force },
+            command:
+                CloudDb::Pull {
+                    output,
+                    obelisk,
+                    sql,
+                    force,
+                },
         } => {
             let name = app_name(selected.app.as_deref()).await?;
-            db::DbRestore::new(session, name, output, force)
-                .await?
-                .run()
-                .await
-        }
-        CloudApp::Pull { selected, pull, db } => {
-            let name = app_name(selected.app.as_deref()).await?;
-            // Fails on a missing or old `litestream` before any file is written.
-            let restore = match db {
-                Some(output) => {
-                    Some(db::DbRestore::new(session, name.clone(), output, pull.force).await?)
-                }
-                None => None,
+            // Without a selector both are pulled, the app database only if the app has one.
+            let selected = match (obelisk, sql) {
+                (true, _) => vec![(db::Db::Obelisk, false)],
+                (_, true) => vec![(db::Db::Sql, false)],
+                _ => vec![(db::Db::Obelisk, false), (db::Db::Sql, true)],
             };
+            let mut restores = Vec::new();
+            for (db, optional) in selected {
+                restores.push(
+                    db::DbRestore::new(session, db, optional, name.clone(), output.clone(), force)
+                        .await?,
+                );
+            }
+            for restore in restores {
+                restore.run().await?;
+            }
+            Ok(())
+        }
+        CloudApp::Pull { selected, pull } => {
+            let name = app_name(selected.app.as_deref()).await?;
+            let output = pull.output.clone().unwrap_or_else(|| PathBuf::from("."));
+            let force = pull.force;
             session
                 .run_app_api(session.direct_api_url(&name)?, |token| {
                     Subcommand::App(AppArgs {
@@ -908,10 +949,13 @@ async fn dispatch(session: &Session, command: Cloud) -> anyhow::Result<()> {
                     })
                 })
                 .await?;
-            match restore {
-                Some(restore) => restore.run().await,
-                None => Ok(()),
-            }
+            // Obelisk does not know the integration files; the applied configuration carries them.
+            let app = session
+                .client()?
+                .lookup_app(&name)
+                .await?
+                .with_context(|| format!("App {name} not found"))?;
+            write_integration_files(&app, &output, force).await
         }
         CloudApp::Deployment { selected, command } => {
             let api_url = session.selected_api_url(&selected).await?;
@@ -1053,7 +1097,7 @@ async fn execute(session: &Session, command: Cloud) -> anyhow::Result<Value> {
                         .await?;
                     value["drafts"] = drafts["drafts"].clone();
                     if let Some((config, path)) = local {
-                        let comparison = compare_config(&client, name, &config.text).await;
+                        let comparison = compare_config(&client, name, &config).await;
                         value["local_config"] = json!({
                             "path": path.display().to_string(),
                             "comparison": comparison.as_ref().ok(),
@@ -1238,14 +1282,42 @@ fn desired_config(config: &AppConfigToml) -> Value {
     json!({"policy":config.policy(), "cloud":config.cloud})
 }
 
+/// Writes the `files` of the applied configuration next to app.toml.
+async fn write_integration_files(app: &Value, output: &Path, force: bool) -> anyhow::Result<()> {
+    let Some(files) = app["files"].as_object() else {
+        return Ok(());
+    };
+    for (path, content) in files {
+        let normalized = crate::config::app::normalize_relative_path(path)
+            .filter(|normalized| normalized == path)
+            .with_context(|| format!("Invalid integration file path `{path}`"))?;
+        let content = content
+            .as_str()
+            .with_context(|| format!("Integration file `{path}` is not text"))?;
+        let target = output.join(normalized);
+        if let Some(parent) = target.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .with_context(|| format!("cannot create directory {parent:?}"))?;
+        }
+        crate::command::deployment::write_new_file(&target, content.as_bytes(), force).await?;
+        eprintln!("Wrote {}", target.display());
+    }
+    Ok(())
+}
+
 /// Asks the provisioner how `app_toml` differs from the staged configuration.
-async fn compare_config(client: &Client, name: &str, app_toml: &str) -> anyhow::Result<Value> {
+async fn compare_config(
+    client: &Client,
+    name: &str,
+    config: &LocalConfig,
+) -> anyhow::Result<Value> {
     client
         .app_toml(
             name,
             Method::POST,
             &["config", "compare"],
-            app_toml,
+            config.body(),
             Kind::Read,
         )
         .await
@@ -2160,6 +2232,10 @@ mod tests {
                     let draft = self.drafts.get_mut(key).unwrap();
                     let before = draft.clone();
                     match (method, edit) {
+                        (&Method::PUT, ["config"]) if body.is_object() => {
+                            draft["app_toml"] = body["app_toml"].clone();
+                            draft["files"] = body["files"].clone();
+                        }
                         (&Method::PUT, ["config"]) => draft["app_toml"] = body.clone(),
                         (&Method::PUT, ["deployment"]) => {
                             draft["deployment_id"] = body["deployment_id"].clone();
@@ -2372,6 +2448,33 @@ mod tests {
             "# comment\napp_name= \"renamed\"\n[cloud]\nmemory.mib=512\n"
         );
         assert_eq!(with_app_name("", "demo").unwrap(), "app_name = \"demo\"\n");
+    }
+    #[tokio::test]
+    async fn pull_writes_only_normalized_integration_files() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = json!({"files":{"db/V1__a.sql":"CREATE TABLE a(id);"}});
+        write_integration_files(&app, directory.path(), false)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("db/V1__a.sql")).unwrap(),
+            "CREATE TABLE a(id);"
+        );
+        for path in ["../x.sql", "/x.sql", "db/./x.sql", "db//x.sql"] {
+            let app = json!({"files":{path:""}});
+            assert!(
+                write_integration_files(&app, directory.path(), true)
+                    .await
+                    .is_err(),
+                "{path}"
+            );
+        }
+        // An existing file is kept without --force.
+        assert!(
+            write_integration_files(&app, directory.path(), false)
+                .await
+                .is_err()
+        );
     }
     #[tokio::test]
     async fn cloud_commands_keep_policy_staged_and_force_explicit() {

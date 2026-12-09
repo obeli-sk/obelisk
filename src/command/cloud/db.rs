@@ -6,10 +6,33 @@ use secrecy::{ExposeSecret as _, SecretString};
 use std::path::PathBuf;
 use std::process::Stdio;
 
+/// A database the cloud replicates for an app.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Db {
+    /// The engine's database, which `obelisk server run` uses.
+    Obelisk,
+    /// The SQL integration's database, which `obelisknet-local sql` serves.
+    Sql,
+}
+
+impl Db {
+    /// Replica path in the app's bucket, local directory under the app's data directory and file name.
+    fn layout(self) -> (&'static str, &'static str) {
+        match self {
+            Db::Obelisk => ("sqlite", SQLITE_FILE_NAME),
+            Db::Sql => ("sql", "app.sqlite"),
+        }
+    }
+}
+
 pub(super) struct DbRestore {
+    db: Db,
+    /// Succeeds without a replica, for an app without the database.
+    optional: bool,
     app_name: String,
     directory: PathBuf,
-    explicit_directory: bool,
+    /// How to run on a database restored outside the default directory.
+    hint: Option<&'static str>,
     replica_url: String,
     access_key_id: String,
     secret_access_key: SecretString,
@@ -65,10 +88,11 @@ fn parse_version(text: &str) -> Option<(u64, u64, u64)> {
 }
 
 impl DbRestore {
-    /// Validates everything a restore needs, including the installed `litestream`, so that
-    /// `app pull --db` fails before writing any file.
+    /// Validates everything a restore needs, including the installed `litestream`.
     pub(super) async fn new(
         session: &Session,
+        db: Db,
+        optional: bool,
         app_name: String,
         directory: Option<PathBuf>,
         force: bool,
@@ -97,15 +121,26 @@ impl DbRestore {
                     .data_dir()
                     .join("apps")
                     .join(&app_name)
-                    .join("sqlite"),
+                    .join(db.layout().0),
                 false,
             ),
         };
         Ok(DbRestore {
-            replica_url: format!("s3://{app_name}/sqlite?endpoint={endpoint}&forcePathStyle=true"),
+            replica_url: format!(
+                "s3://{app_name}/{}?endpoint={endpoint}&forcePathStyle=true",
+                db.layout().0
+            ),
+            db,
+            optional,
             app_name,
             directory,
-            explicit_directory,
+            hint: match db {
+                Db::Obelisk if explicit_directory => {
+                    Some("Run the server on it with OBELISK__DATABASE__SQLITE__DIRECTORY=")
+                }
+                Db::Sql if explicit_directory => Some("Serve it with obelisknet-local sql --db "),
+                _ => None,
+            },
             access_key_id: group.to_owned(),
             secret_access_key: token.clone(),
             force,
@@ -117,13 +152,14 @@ impl DbRestore {
             .await
             .with_context(|| format!("cannot create database directory {:?}", self.directory))?;
         let directory = std::path::absolute(&self.directory)?;
-        let db_path = directory.join(SQLITE_FILE_NAME);
+        let db_path = directory.join(self.db.layout().1);
         let mut command = tokio::process::Command::new("litestream");
         command
             .arg("restore")
             .arg("-o")
             .arg(&db_path)
             .args(self.force.then_some("-force"))
+            .args(self.optional.then_some("-if-replica-exists"))
             .arg(&self.replica_url)
             .env("LITESTREAM_ACCESS_KEY_ID", &self.access_key_id)
             .env(
@@ -153,16 +189,25 @@ impl DbRestore {
                 "; pass --force to overwrite the existing database"
             }
         );
+        if !tokio::fs::try_exists(&db_path).await.unwrap_or_default() {
+            eprintln!("App {} has no app database", self.app_name);
+            return Ok(());
+        }
         eprintln!(
-            "Restored the database of app {} to {}",
+            "Restored the {} database of app {} to {}",
+            match self.db {
+                Db::Obelisk => "engine",
+                Db::Sql => "app",
+            },
             self.app_name,
             db_path.display()
         );
-        if self.explicit_directory {
-            eprintln!(
-                "Run the server on it with OBELISK__DATABASE__SQLITE__DIRECTORY={}",
-                directory.display()
-            );
+        if let Some(hint) = self.hint {
+            let path = match self.db {
+                Db::Obelisk => &directory,
+                Db::Sql => &db_path,
+            };
+            eprintln!("{hint}{}", path.display());
         }
         Ok(())
     }

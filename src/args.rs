@@ -2148,10 +2148,6 @@ pub(crate) enum CloudApp {
         selected: SelectedApp,
         #[command(flatten)]
         pull: AppPull,
-        /// After pulling the files, also run `cloud app db pull --output DIR`, passing `--force` along.
-        #[arg(long, value_name = "DIR", num_args = 0..=1)]
-        #[expect(clippy::option_option, reason = "clap's optional-value flag")]
-        db: Option<Option<PathBuf>>,
     },
     /// Work with the app's database replica.
     Db {
@@ -2349,12 +2345,19 @@ pub(crate) struct CloudPush {
 
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum CloudDb {
-    /// Restore the app's database from its replica with `litestream`, version 0.5.18 or newer.
+    /// Restore the app's databases from their replicas with `litestream`, version 0.5.18 or newer:
+    /// the engine's and, when the app has one, the SQL integration's.
     Pull {
-        /// Directory to write `obelisk.sqlite` into. Defaults to the directory `obelisk server run`
-        /// uses for this app.
+        /// Directory to write `obelisk.sqlite` and `app.sqlite` into. Defaults to the directories
+        /// `obelisk server run` and `obelisknet-local sql` use for this app.
         #[arg(long, short, value_name = "DIR")]
         output: Option<PathBuf>,
+        /// Only the engine's database.
+        #[arg(long, conflicts_with = "sql")]
+        obelisk: bool,
+        /// Only the SQL integration's database.
+        #[arg(long)]
+        sql: bool,
         /// Overwrite an existing database.
         #[arg(long, short)]
         force: bool,
