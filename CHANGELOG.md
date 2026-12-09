@@ -6,6 +6,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0-rc.23](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.22...v0.43.0-rc.23)
+
+This release candidate lets cloud integration settings reference files next to app.toml, such as
+SQL migrations, and `cloud app db pull` also restores the app's SQL integration database. Cloud
+commands that create an app or edit a secret now show why the server refused them.
+
+### Added
+
+- *(cloud)* A `cloud.integrations` setting shaped `{ dir = "..." }` or `{ file = "..." }`
+  references files next to app.toml: relative paths without `..`, at most 1 MiB in total.
+  `cloud app push` and `cloud app stage` send them along with app.toml, `cloud app status`
+  includes them when comparing with the staged configuration, and `cloud app pull` writes the
+  applied files back.
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+- *(cloud)* `cloud app db pull` also restores the SQL integration's database (`app.sqlite`) when
+  the app has one; `--obelisk` or `--sql` restores only one of them.
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+
+### Changed
+
+- **Breaking (RC):** *(cloud)* `cloud app pull --db` is removed; run `cloud app db pull`.
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+- **Breaking (RC):** *(cloud)* `cloud app stage` refuses to stage a deployment manifest without
+  its app config, so a deployment is never staged without the configuration it was written
+  against. [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+
+### Fixed
+
+- *(cloud)* When creating an app (`cloud app push` of a missing app) or editing a secret fails,
+  the server's error message is shown instead of a bare HTTP status. A message echoing one of the
+  request's secrets is replaced by a generic one.
+  [#1450](https://github.com/obeli-sk/obelisk/pull/1450)
+- *(cli)* Files written by `app pull`, `deployment pull` and `cloud app pull` are flushed before
+  the command continues, so they no longer read as empty right afterwards.
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+
 ## [0.43.0-rc.22](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.21...v0.43.0-rc.22)
 
 This release candidate makes group fsync the SQLite default, lets `cloud token new` create
