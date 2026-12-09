@@ -50,6 +50,8 @@ jobs:
           echo "Pulling $IMAGE"
           docker pull $IMAGE
           docker run --rm $IMAGE --version | grep $VERSION
-          docker run --rm -w /tmp --entrypoint sh $IMAGE -c 'obelisk generate new release-verify && cd release-verify && obelisk server verify --app-config app.toml --deployment deployment.toml'
+          mkdir release-verify
+          cd release-verify
+          ../scripts/release-verify.sh docker run --rm --init --network host -v "$PWD:$PWD" -w "$PWD" $IMAGE
         env:
           VERSION: ${{ steps.git-info.outputs.version }}
