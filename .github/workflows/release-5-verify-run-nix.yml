@@ -30,7 +30,8 @@ jobs:
             os: ubuntu-24.04
           - target: default
             os: ubuntu-24.04-arm
-          - target: default
+          # The Linux-built binary, substituted from Cachix.
+          - target: packages.x86_64-linux.obeliskCross-aarch64-apple-darwin
             os: macos-15
 
     runs-on: ${{ matrix.os }}
@@ -50,6 +51,7 @@ jobs:
         with:
           github_access_token: ${{ secrets.GITHUB_TOKEN }}
       - name: Populate the nix store without Obelisk # pull base deps from cache.nixos.org first
+        if: ${{ runner.os == 'Linux' }}
         run: |
           nix develop --command echo
       - name: Add cachix cache
