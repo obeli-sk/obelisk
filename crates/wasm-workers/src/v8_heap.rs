@@ -60,7 +60,7 @@ mod tests {
             for exhaust in [true, false, true, false] {
                 let (mut runtime, heap) = new_runtime(
                     RuntimeOptions {
-                        startup_snapshot: Some(crate::v8_snapshot::STARTUP_SNAPSHOT),
+                        startup_snapshot: Some(crate::v8_snapshot::startup_snapshot()),
                         ..Default::default()
                     },
                     Some(32 * 1024 * 1024),

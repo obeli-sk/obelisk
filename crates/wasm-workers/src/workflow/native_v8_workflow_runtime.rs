@@ -700,7 +700,7 @@ async fn execute(
         RuntimeOptions {
             module_loader: Some(loader.clone()),
             extensions: vec![obelisk_v8::init()],
-            startup_snapshot: Some(crate::v8_snapshot::STARTUP_SNAPSHOT),
+            startup_snapshot: Some(crate::v8_snapshot::startup_snapshot()),
             ..Default::default()
         },
         max_heap_size,

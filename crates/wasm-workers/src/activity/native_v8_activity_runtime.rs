@@ -115,7 +115,7 @@ pub(crate) async fn execute(
                 crate::v8_crypto::obelisk_crypto_v8::init(),
                 crate::v8_fetch::obelisk_fetch_v8::init(),
             ],
-            startup_snapshot: Some(crate::v8_snapshot::STARTUP_SNAPSHOT),
+            startup_snapshot: Some(crate::v8_snapshot::startup_snapshot()),
             ..Default::default()
         },
         max_heap_size,
@@ -370,7 +370,7 @@ mod tests {
             local.to_rust_string_lossy(scope)
         }
 
-        let snapshotted = probe(Some(crate::v8_snapshot::STARTUP_SNAPSHOT));
+        let snapshotted = probe(Some(crate::v8_snapshot::startup_snapshot()));
         assert!(
             snapshotted.contains("op_crypto_hmac_verify"),
             "ops must be bound in a snapshot isolate: {snapshotted}"
