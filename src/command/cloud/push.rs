@@ -67,15 +67,20 @@ async fn push_with_prompt(
         eprintln!("App {name} does not exist; creating it");
         let current = loop {
             step("new");
+            let mut body = json!({
+                "app_toml": with_app_name(&config.text, &name)?,
+                "env": initial["env"],
+                "secrets": initial["secrets"],
+            });
+            // Provisioners before integration files refuse the field.
+            if !config.files.is_empty() {
+                body["files"] = json!(config.files);
+            }
             match client
                 .request(
                     Method::POST,
                     &["v1", "apps"],
-                    Some(json!({
-                        "app_toml": with_app_name(&config.text, &name)?,
-                        "env": initial["env"],
-                        "secrets": initial["secrets"],
-                    })),
+                    Some(body),
                     Kind::SecretCommand(None),
                 )
                 .await
@@ -104,7 +109,7 @@ async fn push_with_prompt(
         created = Some(json!({"declarations":report}));
         current
     };
-    let config_text = with_app_name(&config.text, &name)?;
+    let config = config.renamed(&name)?;
     let values = Values::new(
         values.fill,
         values.fill_non_interactive,
@@ -130,7 +135,7 @@ async fn push_with_prompt(
                     draft,
                     Method::PUT,
                     &["config"],
-                    Some(Body::Toml(config_text)),
+                    Some(config.body()),
                 )
                 .await?;
             let (staged, filled) =

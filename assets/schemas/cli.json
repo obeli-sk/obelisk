@@ -1138,14 +1138,6 @@
                 {
                   "name": "--include-generated-metadata",
                   "help": "Keep generated content digests and JavaScript module metadata in `deployment.toml`"
-                },
-                {
-                  "name": "--db",
-                  "value_name": "DIR",
-                  "help": "After pulling the files, also run `cloud app db pull --output DIR`, passing `--force` along",
-                  "accepts": {
-                    "path": true
-                  }
                 }
               ]
             },
@@ -1161,15 +1153,23 @@
               "subcommands": [
                 {
                   "name": "pull",
-                  "about": "Restore the app's database from its replica with `litestream`, version 0.5.18 or newer",
+                  "about": "Restore the app's databases from their replicas with `litestream`, version 0.5.18 or newer: the engine's and, when the app has one, the SQL integration's",
                   "options": [
                     {
                       "name": "--output",
                       "short": "o",
-                      "help": "Directory to write `obelisk.sqlite` into. Defaults to the directory `obelisk server run` uses for this app",
+                      "help": "Directory to write `obelisk.sqlite` and `app.sqlite` into. Defaults to the directories `obelisk server run` and `obelisknet-local sql` use for this app",
                       "accepts": {
                         "path": true
                       }
+                    },
+                    {
+                      "name": "--obelisk",
+                      "help": "Only the engine's database"
+                    },
+                    {
+                      "name": "--sql",
+                      "help": "Only the SQL integration's database"
                     },
                     {
                       "name": "--force",
