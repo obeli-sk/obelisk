@@ -386,7 +386,7 @@ pub(super) async fn execute(
                 crate::v8_crypto::obelisk_crypto_v8::init(),
                 crate::v8_fetch::obelisk_fetch_v8::init(),
             ],
-            startup_snapshot: Some(crate::v8_snapshot::STARTUP_SNAPSHOT),
+            startup_snapshot: Some(crate::v8_snapshot::startup_snapshot()),
             ..Default::default()
         },
         max_heap_size,
