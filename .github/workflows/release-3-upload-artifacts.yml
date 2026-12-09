@@ -97,7 +97,9 @@ jobs:
           - target: x86_64-apple-darwin
           - target: x86_64-apple-darwin-embedded
 
+          # Cached: Nix on Apple silicon substitutes this Linux-built binary instead of building.
           - target: aarch64-apple-darwin
+            cache: true
           - target: aarch64-apple-darwin-embedded
 
     steps:
