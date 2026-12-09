@@ -320,6 +320,11 @@ pub(crate) async fn write_new_file(
     file.write_all(contents)
         .await
         .with_context(|| format!("cannot write {path:?}"))?;
+    // tokio finishes writes on a blocking thread; without this, a reader can still see the file
+    // empty after this function returns.
+    file.flush()
+        .await
+        .with_context(|| format!("cannot write {path:?}"))?;
     Ok(())
 }
 
