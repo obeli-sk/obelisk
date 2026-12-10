@@ -6,6 +6,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0-rc.24](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.23...v0.43.0-rc.24)
+
+This release candidate fixes V8 on the aarch64 release binaries (macOS on Apple silicon and
+aarch64 Linux), which crashed on the first JavaScript execution.
+
+### Fixed
+
+- *(JS)* The aarch64 release binaries no longer crash with a segmentation fault when creating the
+  first V8 isolate. The V8 startup snapshot was created on the x86_64 build host; it is now
+  created once per process at runtime. This affected every 0.43 release candidate, where V8 is
+  the default, and 0.42.0 with `OBELISK_JS_RUNTIME=v8`.
+  [#1456](https://github.com/obeli-sk/obelisk/pull/1456)
+
 ## [0.43.0-rc.23](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.22...v0.43.0-rc.23)
 
 This release candidate lets cloud integration settings reference files next to app.toml, such as
