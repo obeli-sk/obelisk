@@ -160,8 +160,8 @@ impl ::std::convert::From<AppConfigTomlAppName> for ::std::string::String {
 impl ::std::str::FromStr for AppConfigTomlAppName {
     type Err = self::error::ConversionError;
     fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        if value.chars().count() > 25usize {
-            return Err("longer than 25 characters".into());
+        if value.chars().count() > 40usize {
+            return Err("longer than 40 characters".into());
         }
         if value.chars().count() < 4usize {
             return Err("shorter than 4 characters".into());

@@ -108,7 +108,7 @@ fn server_and_cloud_enforce_app_names() {
     std::fs::write(dir.path().join("deployment.toml"), "").unwrap();
     for name in [
         "abc",
-        "abcdefghijklmnopqrstuvwxyz",
+        "abcdefghijklmnopqrstuvwxyz-abcdefghijklmn",
         "-demo",
         "demo-",
         "Demo",
@@ -135,7 +135,7 @@ fn server_and_cloud_enforce_app_names() {
         "demo",
         "1234",
         "app--name",
-        "abcdefghijklmnopqrstuvwxy",
+        "abcdefghijklmnopqrstuvwxyz-abcdefghijklm",
         "system-provisioner",
         "default",
         "demo_agent",

@@ -554,11 +554,8 @@ async fn select_app(
 fn validate_cloud_app_name(name: &str) -> anyhow::Result<()> {
     crate::config::app::validate_app_name(name)?;
     ensure!(
-        name.len() <= 20
-            && !name.contains("--")
-            && !name.starts_with("system-")
-            && !name.starts_with("integrations-"),
-        "Cloud app names must contain 4-20 lowercase letters, digits or single interior hyphens; system- and integrations- are reserved"
+        !name.contains("--") && !name.starts_with("system-") && !name.starts_with("integrations-"),
+        "Cloud app names must contain 4-40 lowercase letters, digits or single interior hyphens; system- and integrations- are reserved"
     );
     Ok(())
 }
@@ -1771,6 +1768,8 @@ mod tests {
         let (_, pending) = collect_values("", &policy, &existing, &[], Values::Env).unwrap();
         assert!(pending.is_empty());
         assert_eq!(policy["public_env"], json!(["OTHER_REQUIRED"]));
+        validate_cloud_app_name(&"a".repeat(40)).unwrap();
+        assert!(validate_cloud_app_name(&"a".repeat(41)).is_err());
         assert!(validate_cloud_app_name("integrations-llm").is_err());
         assert!(validate_cloud_app_name("system-example").is_err());
     }

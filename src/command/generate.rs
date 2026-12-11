@@ -1403,7 +1403,7 @@ mod tests {
             "abc",
             "-invalid",
             "invalid-",
-            "a".repeat(26).as_str(),
+            "a".repeat(41).as_str(),
             "日本語",
         ] {
             for explicit_name in [false, true] {
