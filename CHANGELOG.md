@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0-rc.25](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.24...v0.43.0-rc.25)
+
+This release candidate exposes the running deployment's content digest in the REST API.
+
+### Added
+
+- *(api)* `GET /v1/info` includes `deployment_digest` alongside `deployment_id`, so clients can
+  identify the running deployment by its content. [#1461](https://github.com/obeli-sk/obelisk/pull/1461)
+
 ## [0.43.0-rc.24](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.23...v0.43.0-rc.24)
 
 This release candidate fixes V8 on the aarch64 release binaries (macOS on Apple silicon and
