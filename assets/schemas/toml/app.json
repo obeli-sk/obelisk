@@ -6,8 +6,8 @@
     "app_name": {
       "type": "string",
       "minLength": 4,
-      "maxLength": 25,
-      "pattern": "^[a-z0-9][a-z0-9_-]{2,23}[a-z0-9]$"
+      "maxLength": 40,
+      "pattern": "^[a-z0-9][a-z0-9_-]{2,38}[a-z0-9]$"
     },
     "cloud": {
       "$ref": "#/$defs/CloudConfigToml",

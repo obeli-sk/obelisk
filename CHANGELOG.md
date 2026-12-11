@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- *(config, cloud)* App names can be up to 40 characters long. The limit was 25 for local servers
+  and 20 for cloud apps.
+
 ## [0.43.0-rc.25](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.24...v0.43.0-rc.25)
 
 This release candidate exposes the running deployment's content digest in the REST API.

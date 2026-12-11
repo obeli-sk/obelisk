@@ -29,8 +29,8 @@ pub(crate) fn resolve_app_config(
 #[serde(deny_unknown_fields)]
 pub(crate) struct AppConfigToml {
     #[schemars(
-        length(min = 4, max = 25),
-        regex(pattern = "^[a-z0-9][a-z0-9_-]{2,23}[a-z0-9]$")
+        length(min = 4, max = 40),
+        regex(pattern = "^[a-z0-9][a-z0-9_-]{2,38}[a-z0-9]$")
     )]
     pub(crate) app_name: String,
     #[serde(default)]
@@ -179,7 +179,7 @@ enum AppPolicyFormatV1 {
 
 fn is_app_name(name: &str, interior: impl Fn(u8) -> bool) -> bool {
     let edge = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    (4..=25).contains(&name.len())
+    (4..=40).contains(&name.len())
         && name.bytes().next().is_some_and(edge)
         && name.bytes().last().is_some_and(edge)
         && name.bytes().all(|b| edge(b) || interior(b))
@@ -189,7 +189,7 @@ fn is_app_name(name: &str, interior: impl Fn(u8) -> bool) -> bool {
 pub(crate) fn validate_app_name(name: &str) -> anyhow::Result<()> {
     ensure!(
         is_app_name(name, |b| b == b'-'),
-        "invalid app name `{name}`: expected a DNS label (4-25 lowercase ASCII letters, digits, or interior hyphens)"
+        "invalid app name `{name}`: expected a DNS label (4-40 lowercase ASCII letters, digits, or interior hyphens)"
     );
     Ok(())
 }
@@ -198,7 +198,7 @@ pub(crate) fn validate_app_name(name: &str) -> anyhow::Result<()> {
 pub(crate) fn validate_local_app_name(name: &str) -> anyhow::Result<()> {
     ensure!(
         is_app_name(name, |b| b == b'-' || b == b'_'),
-        "invalid app name `{name}`: expected 4-25 lowercase ASCII letters, digits, or interior hyphens or underscores"
+        "invalid app name `{name}`: expected 4-40 lowercase ASCII letters, digits, or interior hyphens or underscores"
     );
     Ok(())
 }
