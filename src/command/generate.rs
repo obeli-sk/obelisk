@@ -724,7 +724,11 @@ fn command_to_schema(command: &clap::Command) -> CliCommandSchema {
         about: command_about(command),
         options,
         positionals,
-        subcommands: command.get_subcommands().map(command_to_schema).collect(),
+        subcommands: command
+            .get_subcommands()
+            .filter(|subcommand| !subcommand.is_hide_set())
+            .map(command_to_schema)
+            .collect(),
     }
 }
 

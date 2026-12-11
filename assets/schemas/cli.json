@@ -2278,7 +2278,7 @@
     },
     {
       "name": "app",
-      "about": "Retrieve the running app config and active deployment, or print an app config's digest",
+      "about": "Retrieve the running app config and active deployment",
       "options": [
         {
           "name": "--verbose",
@@ -2314,25 +2314,6 @@
             {
               "name": "--include-generated-metadata",
               "help": "Keep generated content digests and JavaScript module metadata in `deployment.toml`"
-            }
-          ]
-        },
-        {
-          "name": "digest",
-          "about": "Print the content digest of an app config and the files its cloud integrations reference. `app_name` is left out, so the same config under another name has the same digest",
-          "options": [
-            {
-              "name": "--json",
-              "help": "Print the digest as a JSON string"
-            }
-          ],
-          "positionals": [
-            {
-              "name": "file",
-              "help": "Path to the app config file",
-              "accepts": {
-                "path": true
-              }
             }
           ]
         }
@@ -2534,19 +2515,6 @@
             {
               "name": "source",
               "help": "Path to a deployment TOML file, or an existing deployment ID"
-            }
-          ]
-        },
-        {
-          "name": "prepare",
-          "about": "Print what submitting a deployment TOML would send, as JSON, without contacting a server: the manifest with content digests filled in (`deployment_toml`), its content digest (`digest`) and the files it references (`files`, each a `path` relative to the manifest and a `digest`)",
-          "positionals": [
-            {
-              "name": "file",
-              "help": "Path to the deployment TOML file",
-              "accepts": {
-                "path": true
-              }
             }
           ]
         },

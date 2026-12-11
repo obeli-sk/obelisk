@@ -128,7 +128,7 @@ pub(crate) enum Subcommand {
     Execution(ExecutionArgs),
     /// Inspect components or add/push them to an OCI registry.
     Component(ComponentArgs),
-    /// Retrieve the running app config and active deployment, or print an app config's digest.
+    /// Retrieve the running app config and active deployment.
     App(AppArgs),
     /// Manage deployments.
     Deployment(DeploymentArgs),
@@ -167,6 +167,7 @@ pub(crate) struct AppArgs {
 pub(crate) enum App {
     /// Write the running app config as `app.toml`, plus the active deployment and its source files.
     Pull(AppPull),
+    #[command(hide = true)]
     Digest(AppDigest),
 }
 
@@ -186,6 +187,7 @@ pub(crate) struct AppPull {
 
 /// Print the content digest of an app config and the files its cloud integrations reference.
 /// `app_name` is left out, so the same config under another name has the same digest.
+/// Internal: may change without notice.
 #[derive(Debug, clap::Args)]
 pub(crate) struct AppDigest {
     /// Path to the app config file.
@@ -465,6 +467,7 @@ pub(crate) enum Deployment {
     Show(DeploymentShow),
     Pull(DeploymentPull),
     Digest(DeploymentDigest),
+    #[command(hide = true)]
     Prepare(DeploymentPrepare),
     /// Compile and check a local deployment without app/server config, runtime values or database.
     Verify(DeploymentVerifyArgs),
@@ -596,6 +599,7 @@ pub(crate) struct DeploymentDigest {
 /// Print what submitting a deployment TOML would send, as JSON, without contacting a server:
 /// the manifest with content digests filled in (`deployment_toml`), its content digest (`digest`)
 /// and the files it references (`files`, each a `path` relative to the manifest and a `digest`).
+/// Internal: may change without notice.
 #[derive(Debug, clap::Args)]
 pub(crate) struct DeploymentPrepare {
     /// Path to the deployment TOML file.
