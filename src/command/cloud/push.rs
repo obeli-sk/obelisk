@@ -25,7 +25,7 @@ async fn push_with_prompt(
     let client = session.client()?;
     let config_path = crate::config::app::resolve_app_config(app_config)?;
     let config = match &config_path {
-        Some(path) => Some(policy(path).await?),
+        Some(path) => Some(read_app_config(path).await?),
         None => None,
     };
     let (mut name, config) = select_app(app.as_deref(), config.zip(config_path), true).await?;
@@ -465,7 +465,7 @@ mod tests {
                 },
             )
             .unwrap();
-            let desired = policy(&app_path).await.unwrap();
+            let desired = read_app_config(&app_path).await.unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let origin = format!("http://{}", listener.local_addr().unwrap());
             // The applied app.toml differs from the local one only in the config scenarios.

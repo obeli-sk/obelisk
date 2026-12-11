@@ -39,7 +39,7 @@ async fn stage_with_prompt(
         "`--description` requires a deployment manifest or `--empty-deployment`"
     );
     let config = match &config_path {
-        Some(path) => Some(policy(path).await?),
+        Some(path) => Some(read_app_config(path).await?),
         None => None,
     };
     let (name, config) = select_app(app.as_deref(), config.zip(config_path), false).await?;

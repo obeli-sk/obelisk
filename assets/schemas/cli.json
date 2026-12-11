@@ -2278,7 +2278,7 @@
     },
     {
       "name": "app",
-      "about": "Retrieve the running app config and active deployment",
+      "about": "Retrieve the running app config and active deployment, or print an app config's digest",
       "options": [
         {
           "name": "--verbose",
@@ -2314,6 +2314,25 @@
             {
               "name": "--include-generated-metadata",
               "help": "Keep generated content digests and JavaScript module metadata in `deployment.toml`"
+            }
+          ]
+        },
+        {
+          "name": "digest",
+          "about": "Print the content digest of an app config and the files its cloud integrations reference. `app_name` is left out, so the same config under another name has the same digest",
+          "options": [
+            {
+              "name": "--json",
+              "help": "Print the digest as a JSON string"
+            }
+          ],
+          "positionals": [
+            {
+              "name": "file",
+              "help": "Path to the app config file",
+              "accepts": {
+                "path": true
+              }
             }
           ]
         }

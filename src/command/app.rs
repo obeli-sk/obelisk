@@ -1,6 +1,9 @@
 use crate::args;
 use crate::client::{ClientStartup, send_bytes, send_json};
+use crate::command::cloud::read_app_config;
 use crate::command::deployment::{pull_deployment, write_new_file};
+use crate::command::output::print_value;
+use crate::config::app::app_config_digest;
 use anyhow::Context as _;
 use concepts::prefixed_ulid::DeploymentId;
 use http::header::ACCEPT;
@@ -49,6 +52,11 @@ impl args::App {
                     include_generated_metadata,
                 )
                 .await
+            }
+            args::App::Digest(args::AppDigest { file, json }) => {
+                let config = read_app_config(&file).await?;
+                let digest = app_config_digest(&config.text, &config.files)?;
+                print_value(&digest.to_string(), json)
             }
         }
     }

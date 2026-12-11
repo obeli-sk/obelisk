@@ -128,7 +128,7 @@ pub(crate) enum Subcommand {
     Execution(ExecutionArgs),
     /// Inspect components or add/push them to an OCI registry.
     Component(ComponentArgs),
-    /// Retrieve the running app config and active deployment.
+    /// Retrieve the running app config and active deployment, or print an app config's digest.
     App(AppArgs),
     /// Manage deployments.
     Deployment(DeploymentArgs),
@@ -167,6 +167,7 @@ pub(crate) struct AppArgs {
 pub(crate) enum App {
     /// Write the running app config as `app.toml`, plus the active deployment and its source files.
     Pull(AppPull),
+    Digest(AppDigest),
 }
 
 #[derive(Debug, clap::Args)]
@@ -181,6 +182,18 @@ pub(crate) struct AppPull {
     /// Keep generated content digests and JavaScript module metadata in `deployment.toml`.
     #[arg(long)]
     pub(crate) include_generated_metadata: bool,
+}
+
+/// Print the content digest of an app config and the files its cloud integrations reference.
+/// `app_name` is left out, so the same config under another name has the same digest.
+#[derive(Debug, clap::Args)]
+pub(crate) struct AppDigest {
+    /// Path to the app config file.
+    #[arg(value_name = "PATH", default_value = "app.toml")]
+    pub(crate) file: PathBuf,
+    /// Print the digest as a JSON string.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 #[derive(Debug, clap::Args)]
