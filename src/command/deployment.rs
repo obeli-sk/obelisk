@@ -14,8 +14,22 @@ use rest_types::deployment::{
     SubmitPackageErrorBody,
 };
 use rest_types::server::ServerInfoResponse;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+/// Output of `deployment prepare`.
+#[derive(Serialize)]
+struct PreparedDeploymentJson {
+    digest: String,
+    deployment_toml: String,
+    files: Vec<PreparedDeploymentFileJson>,
+}
+
+#[derive(Serialize)]
+struct PreparedDeploymentFileJson {
+    path: String,
+    digest: String,
+}
 
 impl args::Deployment {
     pub(crate) async fn run(self, client_startup: ClientStartup) -> Result<(), anyhow::Error> {
@@ -221,7 +235,6 @@ impl args::Deployment {
                 .await
             }
 
-            // `deployment verify` is dispatched through the local verification path in `main`.
             args::Deployment::Digest(args::DeploymentDigest { source, json }) => {
                 let digest = match source {
                     DeploymentSource::File(path) => prepare_deployment_manifest_from_disk(&path)
@@ -241,6 +254,26 @@ impl args::Deployment {
                 };
                 print_value(&digest, json)
             }
+            args::Deployment::Prepare(args::DeploymentPrepare { file }) => {
+                let PreparedDeploymentManifest {
+                    deployment_toml,
+                    digest,
+                    files,
+                } = prepare_deployment_manifest_from_disk(&file).await?;
+                print_json(&PreparedDeploymentJson {
+                    digest: digest.to_string(),
+                    deployment_toml,
+                    files: files
+                        .into_iter()
+                        .map(|file| PreparedDeploymentFileJson {
+                            path: file.path,
+                            digest: file.digest.to_string(),
+                        })
+                        .collect(),
+                })
+            }
+
+            // `deployment verify` is dispatched through the local verification path in `main`.
             args::Deployment::Verify(_) => unreachable!("handled in main before ClientStartup"),
         }
     }

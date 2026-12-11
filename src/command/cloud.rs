@@ -2012,6 +2012,7 @@ mod tests {
                 node_run_id: concepts::prefixed_ulid::NodeRunId::generate().to_string(),
                 switch_count: 0,
                 app_config_digest: "digest".to_owned(),
+                deployment_digest: None,
                 gc: None,
                 http_servers: Vec::new(),
                 started_at: jiff::Timestamp::now(),

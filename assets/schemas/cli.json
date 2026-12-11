@@ -2519,6 +2519,19 @@
           ]
         },
         {
+          "name": "prepare",
+          "about": "Print what submitting a deployment TOML would send, as JSON, without contacting a server: the manifest with content digests filled in (`deployment_toml`), its content digest (`digest`) and the files it references (`files`, each a `path` relative to the manifest and a `digest`)",
+          "positionals": [
+            {
+              "name": "file",
+              "help": "Path to the deployment TOML file",
+              "accepts": {
+                "path": true
+              }
+            }
+          ]
+        },
+        {
           "name": "verify",
           "about": "Compile and check a local deployment without app/server config, runtime values or database",
           "options": [

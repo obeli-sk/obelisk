@@ -283,6 +283,10 @@
           "app_name": {
             "type": "string"
           },
+          "deployment_digest": {
+            "type": "string",
+            "description": "Content digest of the deployment `deployment_id`. Absent on older servers."
+          },
           "deployment_id": {
             "type": "string"
           },

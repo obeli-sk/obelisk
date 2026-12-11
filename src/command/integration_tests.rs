@@ -1388,6 +1388,28 @@ impl TestServer {
         format!("\"{}:{}\"", info.node_run_id, info.switch_count)
     }
 
+    /// `/v1/info` reports the digest stored for the deployment it names.
+    async fn assert_info_deployment_digest(&self) -> String {
+        let get = async |path: String| -> serde_json::Value {
+            self.client
+                .get(format!("{}/v1/{path}", self.base_url))
+                .header("Accept", "application/json")
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json()
+                .await
+                .unwrap()
+        };
+        let info = get("info".to_owned()).await;
+        let id = info["deployment_id"].as_str().unwrap();
+        let deployment = get(format!("deployments/{id}")).await;
+        assert_eq!(info["deployment_digest"], deployment["digest"]);
+        info["deployment_digest"].as_str().unwrap().to_owned()
+    }
+
     /// Hot-redeploy to the given deployment via the Web API.
     async fn webapi_switch_hot_redeploy(&self, deployment_id: DeploymentId) {
         let if_match = self.switch_if_match().await;
@@ -1482,6 +1504,7 @@ async fn api_auth_should_deny_unauthenticated_requests() {
 #[tokio::test]
 async fn deploy_local_wasm_to_empty_server() {
     let server = TestServer::start_empty(test_addr!(78)).await;
+    let empty_digest = server.assert_info_deployment_digest().await;
 
     let fixture = crate::command::test_support::target_aware_deployment_fixture_from_text(
         &get_workspace_dir(),
@@ -1525,7 +1548,10 @@ routes = [{ methods = ["GET"], route = "/fibo/:N/:ITERATIONS" }]
     )
     .await;
     assert_eq!(body["ok"], "restart_required");
+    // Enqueued content is not running yet.
+    assert_eq!(server.assert_info_deployment_digest().await, empty_digest);
     server.webapi_switch_hot_redeploy(deployment_id).await;
+    assert_ne!(server.assert_info_deployment_digest().await, empty_digest);
 
     // The WASM components from the manifest are now live.
     let components = server.list_components().await;
@@ -2103,6 +2129,7 @@ async fn app_policy_webapi_reports_running_policy() {
         }]
     );
     assert_eq!(info["app_config_digest"], expected_digest);
+    server.assert_info_deployment_digest().await;
 
     for endpoint in ["deployment-id", "execution-id"] {
         let response = server

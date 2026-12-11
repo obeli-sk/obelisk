@@ -592,6 +592,7 @@ pub(crate) mod server_info {
             app_env_prefix: state.server_verified.app_env_prefix.clone(),
             obelisk_version: PKG_VERSION.to_string(),
             deployment_id: deployment_ctx.deployment_id.to_string(),
+            deployment_digest: Some(deployment_ctx.deployment_digest.to_string()),
             node_run_id: node_run_id.to_string(),
             switch_count: state.deployment_switch_manager.switch_count(),
             app_config_digest: state.server_verified.app_config_digest.to_string(),
