@@ -20,7 +20,6 @@ Have a single waker per app deployment. No more executors, but internal or exter
 - Replace executors with a per-app select
 
 ## Future ideas
-* GC: Perform a cascading delete of top-level executions, deployments, CAS entries that finished more than a certain number of days ago.
 * Optional caching of activity executions with a TTL - serve cached response if parameters are the same
 * [Deadline propagation](https://sre.google/sre-book/addressing-cascading-failures)
 * Queue capacity setting, adding backpressure to execution submission
