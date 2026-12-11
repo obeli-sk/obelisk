@@ -221,6 +221,7 @@ const HTTP_SERVER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct DeploymentContext {
     pub(crate) deployment_id: DeploymentId,
+    pub(crate) deployment_digest: ContentDigest,
     _cache_lease: Option<Arc<cache_gc::Lease>>,
     pub(crate) component_registry_ro: wasm_workers::registry::ComponentConfigRegistryRO,
     pub(crate) exec_task_handles: Vec<ExecutorTaskHandle>,
@@ -515,6 +516,7 @@ impl DeploymentSwitchManagerHandle {
                     switch_hot_redeploy(
                         prepared.compiled_linked,
                         deployment_id,
+                        prepared.digest,
                         db_pool,
                         deployment_ctx,
                         webhook_registry,
@@ -2115,13 +2117,20 @@ enum DeploymentPersist {
     },
 }
 
+struct StartupDeployment {
+    deployment_id: DeploymentId,
+    digest: ContentDigest,
+    resolved: DeploymentResolved,
+    persist: DeploymentPersist,
+}
+
 async fn resolve_startup_deployment(
     db_pool: &dyn DbPool,
     deployment: Option<LocalDeployment>,
     description: Option<String>,
     selected: Option<DeploymentId>,
     span: &Span,
-) -> Result<(DeploymentId, DeploymentResolved, DeploymentPersist), anyhow::Error> {
+) -> Result<StartupDeployment, anyhow::Error> {
     if let Some(deployment) = deployment {
         // --deployment or `--deployment-empty` provided: prepare, insert+activate after verify.
         if let Some(id) = selected {
@@ -2143,11 +2152,12 @@ async fn resolve_startup_deployment(
                     "deployment {id} is not empty"
                 );
                 info!("Empty deployment already stored, reusing it");
-                return Ok((
-                    id,
-                    DeploymentResolved::default(),
-                    DeploymentPersist::Refresh { description },
-                ));
+                return Ok(StartupDeployment {
+                    deployment_id: id,
+                    digest: record.digest,
+                    resolved: DeploymentResolved::default(),
+                    persist: DeploymentPersist::Refresh { description },
+                });
             }
             if let Some(stored_id) = stored_deployment_id(db_pool, "").await? {
                 bail!("the empty deployment is already stored as {stored_id}, not {id}");
@@ -2160,14 +2170,15 @@ async fn resolve_startup_deployment(
                 description,
             )
             .await?;
-            return Ok((
-                id,
-                DeploymentResolved::default(),
-                DeploymentPersist::Insert {
+            return Ok(StartupDeployment {
+                deployment_id: id,
+                digest: record.digest.clone(),
+                resolved: DeploymentResolved::default(),
+                persist: DeploymentPersist::Insert {
                     record: Box::new(record),
                     component_files,
                 },
-            ));
+            });
         }
         if let Some(stored_id) =
             stored_deployment_id(db_pool, &deployment.processed_deployment_toml).await?
@@ -2177,11 +2188,12 @@ async fn resolve_startup_deployment(
             let resolved =
                 deployment_resolved_from_manifest(db_pool, &deployment.processed_deployment_toml)
                     .await?;
-            return Ok((
-                stored_id,
+            return Ok(StartupDeployment {
+                deployment_id: stored_id,
+                digest: DeploymentRecord::compute_digest(&deployment.processed_deployment_toml),
                 resolved,
-                DeploymentPersist::Refresh { description },
-            ));
+                persist: DeploymentPersist::Refresh { description },
+            });
         }
         let new_deployment_id = DeploymentId::generate();
         span.record("deployment_id", tracing::field::display(&new_deployment_id));
@@ -2195,14 +2207,15 @@ async fn resolve_startup_deployment(
         .await?;
         // Same as if `DeploymentRecord` was in DB already.
         let resolved = deployment_resolved_from_manifest(db_pool, &record.deployment_toml).await?;
-        Ok((
-            new_deployment_id,
+        Ok(StartupDeployment {
+            deployment_id: new_deployment_id,
+            digest: record.digest.clone(),
             resolved,
-            DeploymentPersist::Insert {
+            persist: DeploymentPersist::Insert {
                 record: Box::new(record),
                 component_files,
             },
-        ))
+        })
     } else {
         // No --deployment: pick up from the DB. An Enqueued deployment (queued for this
         // restart) is activated only after it verifies; see the post-verify block below.
@@ -2235,17 +2248,23 @@ async fn resolve_startup_deployment(
                 info!("Using the currently active deployment");
                 DeploymentPersist::AlreadyActive
             };
-            Ok((record.deployment_id, resolved, persist))
+            Ok(StartupDeployment {
+                deployment_id: record.deployment_id,
+                digest: record.digest,
+                resolved,
+                persist,
+            })
         } else {
             // empty db
             if let Some(stored_id) = stored_deployment_id(db_pool, "").await? {
                 span.record("deployment_id", tracing::field::display(&stored_id));
                 info!("No current deployment; activating the stored empty deployment");
-                return Ok((
-                    stored_id,
-                    DeploymentResolved::default(),
-                    DeploymentPersist::Refresh { description: None },
-                ));
+                return Ok(StartupDeployment {
+                    deployment_id: stored_id,
+                    digest: DeploymentRecord::compute_digest(""),
+                    resolved: DeploymentResolved::default(),
+                    persist: DeploymentPersist::Refresh { description: None },
+                });
             }
             let new_deployment_id = DeploymentId::generate();
             span.record("deployment_id", tracing::field::display(&new_deployment_id));
@@ -2258,14 +2277,15 @@ async fn resolve_startup_deployment(
                 None,
             )
             .await?;
-            Ok((
-                new_deployment_id,
-                DeploymentResolved::default(),
-                DeploymentPersist::Insert {
+            Ok(StartupDeployment {
+                deployment_id: new_deployment_id,
+                digest: record.digest.clone(),
+                resolved: DeploymentResolved::default(),
+                persist: DeploymentPersist::Insert {
                     record: Box::new(record),
                     component_files,
                 },
-            ))
+            })
         }
     }
 }
@@ -2478,7 +2498,12 @@ pub(crate) async fn run_internal(
     .await?;
     let runtime_config_availability = RuntimeConfigAvailability::Strict;
     let span = Span::current();
-    let (active_deployment_id, deployment_resolved, persist) = record_startup_failed(
+    let StartupDeployment {
+        deployment_id: active_deployment_id,
+        digest: deployment_digest,
+        resolved: deployment_resolved,
+        persist,
+    } = record_startup_failed(
         db_pool.as_ref(),
         "deployment_resolve",
         None,
@@ -2614,6 +2639,7 @@ pub(crate) async fn run_internal(
         spawn_tasks_and_threads(
             server_verified,
             active_deployment_id,
+            deployment_digest,
             db_pool.clone(),
             db_close,
             compiled_and_linked,
@@ -4365,8 +4391,10 @@ async fn prepare_switch_deployment(
 /// Shared by initial startup ([`spawn_tasks_and_threads`]) and hot redeploy
 /// ([`switch_hot_redeploy`]) so the two paths cannot drift. Webhook-registry wiring
 /// (create vs swap) and where the context is stored differ and stay at the call sites.
+#[expect(clippy::too_many_arguments)]
 fn spawn_deployment_context(
     system_events: &SystemEventSink,
+    deployment_digest: ContentDigest,
     cache_lease: Option<Arc<cache_gc::Lease>>,
     workers_linked: Vec<WorkerLinked>,
     component_registry_ro: ComponentConfigRegistryRO,
@@ -4386,6 +4414,7 @@ fn spawn_deployment_context(
     }
     DeploymentContext {
         deployment_id: system_events.deployment_id,
+        deployment_digest,
         _cache_lease: cache_lease,
         component_registry_ro,
         exec_task_handles,
@@ -4405,6 +4434,7 @@ fn spawn_deployment_context(
 async fn switch_hot_redeploy(
     server_compiled_linked: ServerCompiledLinked,
     deployment_id: DeploymentId,
+    deployment_digest: ContentDigest,
     db_pool: Arc<dyn DbPool>,
     deployment_ctx: DeploymentContextHandle,
     webhook_registry: Arc<WebhookRegistry>,
@@ -4459,6 +4489,7 @@ async fn switch_hot_redeploy(
             policy_event_id: server_compiled_linked.policy_event_id,
             db_pool: db_pool.clone(),
         },
+        deployment_digest,
         server_compiled_linked.cache_lease,
         server_compiled_linked.workers_linked,
         server_compiled_linked.component_registry_ro,
@@ -4709,6 +4740,7 @@ async fn register_crons(
 async fn spawn_tasks_and_threads(
     mut server_verified: ServerVerified,
     deployment_id: DeploymentId,
+    deployment_digest: ContentDigest,
     db_pool: Arc<dyn DbPool>,
     db_close: Pin<Box<dyn Future<Output = ()> + Send>>,
     server_compiled_linked: ServerCompiledLinked,
@@ -4840,6 +4872,7 @@ async fn spawn_tasks_and_threads(
                 policy_event_id: server_compiled_linked.policy_event_id,
                 db_pool: db_pool.clone(),
             },
+            deployment_digest,
             server_compiled_linked.cache_lease,
             server_compiled_linked.workers_linked,
             server_compiled_linked.component_registry_ro,

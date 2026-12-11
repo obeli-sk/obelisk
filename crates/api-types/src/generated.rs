@@ -1516,6 +1516,9 @@ pub struct ServerInfoResponse {
     pub app_config_digest: ::std::string::String,
     pub app_env_prefix: ::std::string::String,
     pub app_name: ::std::string::String,
+    ///Content digest of the deployment `deployment_id`. Absent on older servers.
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub deployment_digest: ::std::option::Option<::std::string::String>,
     pub deployment_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub gc: ::std::option::Option<ServerInfoGc>,

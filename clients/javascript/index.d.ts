@@ -19,6 +19,10 @@ export interface ServerInfoResponse {
   app_config_digest: string;
   app_env_prefix: string;
   app_name: string;
+  /**
+   * Content digest of the deployment `deployment_id`. Absent on older servers.
+   */
+  deployment_digest?: string;
   deployment_id: string;
   gc?: ServerInfoGc;
   /**

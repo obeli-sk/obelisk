@@ -645,10 +645,10 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
               var valid0 = true;
             }
             if (valid0) {
-              if (data.deployment_id !== void 0) {
+              if (data.deployment_digest !== void 0) {
                 const _errs7 = errors;
-                if (typeof data.deployment_id !== "string") {
-                  validate22.errors = [{ instancePath: instancePath + "/deployment_id", schemaPath: "#/properties/deployment_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                if (typeof data.deployment_digest !== "string") {
+                  validate22.errors = [{ instancePath: instancePath + "/deployment_digest", schemaPath: "#/properties/deployment_digest/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                   return false;
                 }
                 var valid0 = _errs7 === errors;
@@ -656,50 +656,50 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
                 var valid0 = true;
               }
               if (valid0) {
-                if (data.gc !== void 0) {
+                if (data.deployment_id !== void 0) {
                   const _errs9 = errors;
-                  if (!validate23(data.gc, { instancePath: instancePath + "/gc", parentData: data, parentDataProperty: "gc", rootData, dynamicAnchors })) {
-                    vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
-                    errors = vErrors.length;
+                  if (typeof data.deployment_id !== "string") {
+                    validate22.errors = [{ instancePath: instancePath + "/deployment_id", schemaPath: "#/properties/deployment_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                    return false;
                   }
                   var valid0 = _errs9 === errors;
                 } else {
                   var valid0 = true;
                 }
                 if (valid0) {
-                  if (data.http_servers !== void 0) {
-                    let data5 = data.http_servers;
-                    const _errs10 = errors;
-                    if (errors === _errs10) {
-                      if (Array.isArray(data5)) {
-                        var valid1 = true;
-                        const len0 = data5.length;
-                        for (let i0 = 0; i0 < len0; i0++) {
-                          let data6 = data5[i0];
-                          const _errs12 = errors;
-                          const _errs13 = errors;
-                          if (errors === _errs13) {
-                            if (data6 && typeof data6 == "object" && !Array.isArray(data6)) {
-                              let missing1;
-                              if (data6.name === void 0 && (missing1 = "name") || data6.has_routes === void 0 && (missing1 = "has_routes")) {
-                                validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0, schemaPath: "#/components/schemas/ServerInfoHttpServer/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
-                                return false;
-                              } else {
-                                if (data6.name !== void 0) {
-                                  const _errs15 = errors;
-                                  if (typeof data6.name !== "string") {
-                                    validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0 + "/name", schemaPath: "#/components/schemas/ServerInfoHttpServer/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                                    return false;
-                                  }
-                                  var valid3 = _errs15 === errors;
+                  if (data.gc !== void 0) {
+                    const _errs11 = errors;
+                    if (!validate23(data.gc, { instancePath: instancePath + "/gc", parentData: data, parentDataProperty: "gc", rootData, dynamicAnchors })) {
+                      vErrors = vErrors === null ? validate23.errors : vErrors.concat(validate23.errors);
+                      errors = vErrors.length;
+                    }
+                    var valid0 = _errs11 === errors;
+                  } else {
+                    var valid0 = true;
+                  }
+                  if (valid0) {
+                    if (data.http_servers !== void 0) {
+                      let data6 = data.http_servers;
+                      const _errs12 = errors;
+                      if (errors === _errs12) {
+                        if (Array.isArray(data6)) {
+                          var valid1 = true;
+                          const len0 = data6.length;
+                          for (let i0 = 0; i0 < len0; i0++) {
+                            let data7 = data6[i0];
+                            const _errs14 = errors;
+                            const _errs15 = errors;
+                            if (errors === _errs15) {
+                              if (data7 && typeof data7 == "object" && !Array.isArray(data7)) {
+                                let missing1;
+                                if (data7.name === void 0 && (missing1 = "name") || data7.has_routes === void 0 && (missing1 = "has_routes")) {
+                                  validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0, schemaPath: "#/components/schemas/ServerInfoHttpServer/required", keyword: "required", params: { missingProperty: missing1 }, message: "must have required property '" + missing1 + "'" }];
+                                  return false;
                                 } else {
-                                  var valid3 = true;
-                                }
-                                if (valid3) {
-                                  if (data6.has_routes !== void 0) {
+                                  if (data7.name !== void 0) {
                                     const _errs17 = errors;
-                                    if (typeof data6.has_routes !== "boolean") {
-                                      validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0 + "/has_routes", schemaPath: "#/components/schemas/ServerInfoHttpServer/properties/has_routes/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
+                                    if (typeof data7.name !== "string") {
+                                      validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0 + "/name", schemaPath: "#/components/schemas/ServerInfoHttpServer/properties/name/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                       return false;
                                     }
                                     var valid3 = _errs17 === errors;
@@ -707,54 +707,54 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
                                     var valid3 = true;
                                   }
                                   if (valid3) {
-                                    if (data6.public_url !== void 0) {
+                                    if (data7.has_routes !== void 0) {
                                       const _errs19 = errors;
-                                      if (typeof data6.public_url !== "string") {
-                                        validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0 + "/public_url", schemaPath: "#/components/schemas/ServerInfoHttpServer/properties/public_url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                      if (typeof data7.has_routes !== "boolean") {
+                                        validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0 + "/has_routes", schemaPath: "#/components/schemas/ServerInfoHttpServer/properties/has_routes/type", keyword: "type", params: { type: "boolean" }, message: "must be boolean" }];
                                         return false;
                                       }
                                       var valid3 = _errs19 === errors;
                                     } else {
                                       var valid3 = true;
                                     }
+                                    if (valid3) {
+                                      if (data7.public_url !== void 0) {
+                                        const _errs21 = errors;
+                                        if (typeof data7.public_url !== "string") {
+                                          validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0 + "/public_url", schemaPath: "#/components/schemas/ServerInfoHttpServer/properties/public_url/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                                          return false;
+                                        }
+                                        var valid3 = _errs21 === errors;
+                                      } else {
+                                        var valid3 = true;
+                                      }
+                                    }
                                   }
                                 }
+                              } else {
+                                validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0, schemaPath: "#/components/schemas/ServerInfoHttpServer/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
+                                return false;
                               }
-                            } else {
-                              validate22.errors = [{ instancePath: instancePath + "/http_servers/" + i0, schemaPath: "#/components/schemas/ServerInfoHttpServer/type", keyword: "type", params: { type: "object" }, message: "must be object" }];
-                              return false;
+                            }
+                            var valid1 = _errs14 === errors;
+                            if (!valid1) {
+                              break;
                             }
                           }
-                          var valid1 = _errs12 === errors;
-                          if (!valid1) {
-                            break;
-                          }
+                        } else {
+                          validate22.errors = [{ instancePath: instancePath + "/http_servers", schemaPath: "#/properties/http_servers/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
+                          return false;
                         }
-                      } else {
-                        validate22.errors = [{ instancePath: instancePath + "/http_servers", schemaPath: "#/properties/http_servers/type", keyword: "type", params: { type: "array" }, message: "must be array" }];
-                        return false;
                       }
-                    }
-                    var valid0 = _errs10 === errors;
-                  } else {
-                    var valid0 = true;
-                  }
-                  if (valid0) {
-                    if (data.node_run_id !== void 0) {
-                      const _errs21 = errors;
-                      if (typeof data.node_run_id !== "string") {
-                        validate22.errors = [{ instancePath: instancePath + "/node_run_id", schemaPath: "#/properties/node_run_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                        return false;
-                      }
-                      var valid0 = _errs21 === errors;
+                      var valid0 = _errs12 === errors;
                     } else {
                       var valid0 = true;
                     }
                     if (valid0) {
-                      if (data.obelisk_version !== void 0) {
+                      if (data.node_run_id !== void 0) {
                         const _errs23 = errors;
-                        if (typeof data.obelisk_version !== "string") {
-                          validate22.errors = [{ instancePath: instancePath + "/obelisk_version", schemaPath: "#/properties/obelisk_version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                        if (typeof data.node_run_id !== "string") {
+                          validate22.errors = [{ instancePath: instancePath + "/node_run_id", schemaPath: "#/properties/node_run_id/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                           return false;
                         }
                         var valid0 = _errs23 === errors;
@@ -762,38 +762,29 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
                         var valid0 = true;
                       }
                       if (valid0) {
-                        if (data.started_at !== void 0) {
-                          let data12 = data.started_at;
+                        if (data.obelisk_version !== void 0) {
                           const _errs25 = errors;
-                          if (errors === _errs25) {
-                            if (errors === _errs25) {
-                              if (typeof data12 === "string") {
-                                if (!formats0.validate(data12)) {
-                                  validate22.errors = [{ instancePath: instancePath + "/started_at", schemaPath: "#/properties/started_at/format", keyword: "format", params: { format: "date-time" }, message: 'must match format "date-time"' }];
-                                  return false;
-                                }
-                              } else {
-                                validate22.errors = [{ instancePath: instancePath + "/started_at", schemaPath: "#/properties/started_at/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
-                                return false;
-                              }
-                            }
+                          if (typeof data.obelisk_version !== "string") {
+                            validate22.errors = [{ instancePath: instancePath + "/obelisk_version", schemaPath: "#/properties/obelisk_version/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
+                            return false;
                           }
                           var valid0 = _errs25 === errors;
                         } else {
                           var valid0 = true;
                         }
                         if (valid0) {
-                          if (data.switch_count !== void 0) {
-                            let data13 = data.switch_count;
+                          if (data.started_at !== void 0) {
+                            let data13 = data.started_at;
                             const _errs27 = errors;
-                            if (!(typeof data13 == "number" && (!(data13 % 1) && !isNaN(data13)))) {
-                              validate22.errors = [{ instancePath: instancePath + "/switch_count", schemaPath: "#/properties/switch_count/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
-                              return false;
-                            }
                             if (errors === _errs27) {
-                              if (typeof data13 == "number") {
-                                if (data13 < 0 || isNaN(data13)) {
-                                  validate22.errors = [{ instancePath: instancePath + "/switch_count", schemaPath: "#/properties/switch_count/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                              if (errors === _errs27) {
+                                if (typeof data13 === "string") {
+                                  if (!formats0.validate(data13)) {
+                                    validate22.errors = [{ instancePath: instancePath + "/started_at", schemaPath: "#/properties/started_at/format", keyword: "format", params: { format: "date-time" }, message: 'must match format "date-time"' }];
+                                    return false;
+                                  }
+                                } else {
+                                  validate22.errors = [{ instancePath: instancePath + "/started_at", schemaPath: "#/properties/started_at/type", keyword: "type", params: { type: "string" }, message: "must be string" }];
                                   return false;
                                 }
                               }
@@ -801,6 +792,27 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
                             var valid0 = _errs27 === errors;
                           } else {
                             var valid0 = true;
+                          }
+                          if (valid0) {
+                            if (data.switch_count !== void 0) {
+                              let data14 = data.switch_count;
+                              const _errs29 = errors;
+                              if (!(typeof data14 == "number" && (!(data14 % 1) && !isNaN(data14)))) {
+                                validate22.errors = [{ instancePath: instancePath + "/switch_count", schemaPath: "#/properties/switch_count/type", keyword: "type", params: { type: "integer" }, message: "must be integer" }];
+                                return false;
+                              }
+                              if (errors === _errs29) {
+                                if (typeof data14 == "number") {
+                                  if (data14 < 0 || isNaN(data14)) {
+                                    validate22.errors = [{ instancePath: instancePath + "/switch_count", schemaPath: "#/properties/switch_count/minimum", keyword: "minimum", params: { comparison: ">=", limit: 0 }, message: "must be >= 0" }];
+                                    return false;
+                                  }
+                                }
+                              }
+                              var valid0 = _errs29 === errors;
+                            } else {
+                              var valid0 = true;
+                            }
                           }
                         }
                       }
@@ -820,7 +832,7 @@ function validate22(data, { instancePath = "", parentData, parentDataProperty, r
   validate22.errors = vErrors;
   return errors === 0;
 }
-validate22.evaluated = { "props": { "app_config_digest": true, "app_env_prefix": true, "app_name": true, "deployment_id": true, "gc": true, "http_servers": true, "node_run_id": true, "obelisk_version": true, "started_at": true, "switch_count": true }, "dynamicProps": false, "dynamicItems": false };
+validate22.evaluated = { "props": { "app_config_digest": true, "app_env_prefix": true, "app_name": true, "deployment_digest": true, "deployment_id": true, "gc": true, "http_servers": true, "node_run_id": true, "obelisk_version": true, "started_at": true, "switch_count": true }, "dynamicProps": false, "dynamicItems": false };
 function validate20(data, { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {}) {
   ;
   let vErrors = null;
@@ -839,7 +851,7 @@ function validate20(data, { instancePath = "", parentData, parentDataProperty, r
   validate20.errors = vErrors;
   return errors === 0;
 }
-validate20.evaluated = { "props": { "app_config_digest": true, "app_env_prefix": true, "app_name": true, "deployment_id": true, "gc": true, "http_servers": true, "node_run_id": true, "obelisk_version": true, "started_at": true, "switch_count": true }, "dynamicProps": false, "dynamicItems": false };
+validate20.evaluated = { "props": { "app_config_digest": true, "app_env_prefix": true, "app_name": true, "deployment_digest": true, "deployment_id": true, "gc": true, "http_servers": true, "node_run_id": true, "obelisk_version": true, "started_at": true, "switch_count": true }, "dynamicProps": false, "dynamicItems": false };
 var validateServerInfoHttpServer = validate28;
 function validate28(data, { instancePath = "", parentData, parentDataProperty, rootData = data, dynamicAnchors = {} } = {}) {
   ;

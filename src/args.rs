@@ -452,6 +452,7 @@ pub(crate) enum Deployment {
     Show(DeploymentShow),
     Pull(DeploymentPull),
     Digest(DeploymentDigest),
+    Prepare(DeploymentPrepare),
     /// Compile and check a local deployment without app/server config, runtime values or database.
     Verify(DeploymentVerifyArgs),
 }
@@ -577,6 +578,16 @@ pub(crate) struct DeploymentDigest {
     /// Print the digest as a JSON string.
     #[arg(long)]
     pub(crate) json: bool,
+}
+
+/// Print what submitting a deployment TOML would send, as JSON, without contacting a server:
+/// the manifest with content digests filled in (`deployment_toml`), its content digest (`digest`)
+/// and the files it references (`files`, each a `path` relative to the manifest and a `digest`).
+#[derive(Debug, clap::Args)]
+pub(crate) struct DeploymentPrepare {
+    /// Path to the deployment TOML file.
+    #[arg(value_name = "PATH", default_value = "deployment.toml")]
+    pub(crate) file: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
