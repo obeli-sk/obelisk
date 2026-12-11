@@ -526,7 +526,7 @@ async fn select_app(
             None => {
                 let path = PathBuf::from("app.toml");
                 (
-                    policy(&path).await.context(
+                    read_app_config(&path).await.context(
                         "Select an app with --app, OBELISK_APP_NAME or app_name in ./app.toml",
                     )?,
                     path,
@@ -574,11 +574,11 @@ fn config_name(name: &str) -> anyhow::Result<()> {
 }
 /// A local app config, parsed for prompts and kept verbatim for the provisioner.
 #[derive(Clone)]
-struct LocalConfig {
+pub(super) struct LocalConfig {
     config: AppConfigToml,
-    text: String,
+    pub(super) text: String,
     /// Files that integration settings reference, keyed by their path relative to app.toml.
-    files: BTreeMap<String, String>,
+    pub(super) files: BTreeMap<String, String>,
 }
 impl std::ops::Deref for LocalConfig {
     type Target = AppConfigToml;
@@ -618,7 +618,7 @@ fn config_body(app_toml: &str, files: &BTreeMap<String, String>) -> Body {
         Body::Json(json!({"app_toml": app_toml, "files": files}))
     }
 }
-async fn policy(path: &Path) -> anyhow::Result<LocalConfig> {
+pub(super) async fn read_app_config(path: &Path) -> anyhow::Result<LocalConfig> {
     let text = tokio::fs::read_to_string(path)
         .await
         .with_context(|| format!("Cannot read app config {}", path.display()))?;
@@ -1069,10 +1069,11 @@ async fn execute(session: &Session, command: Cloud) -> anyhow::Result<Value> {
                 CloudApp::Status { app_config, .. } => {
                     match crate::config::app::resolve_app_config(app_config.clone())? {
                         // Status only reports a readable discovered ./app.toml.
-                        Some(path) if app_config.is_none() => {
-                            policy(&path).await.ok().map(|config| (config, path))
-                        }
-                        Some(path) => Some((policy(&path).await?, path)),
+                        Some(path) if app_config.is_none() => read_app_config(&path)
+                            .await
+                            .ok()
+                            .map(|config| (config, path)),
+                        Some(path) => Some((read_app_config(&path).await?, path)),
                         None => None,
                     }
                 }

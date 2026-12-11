@@ -6,7 +6,7 @@ use crate::config::secret_registry::{
 };
 use crate::config::server::{AllowExecActivities, OutboundHttpToml};
 use anyhow::{Context as _, ensure};
-use concepts::component_id::Digest;
+use concepts::component_id::{ContentDigest, Digest};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -227,6 +227,29 @@ pub(crate) fn with_app_name(app_toml: &str, name: &str) -> anyhow::Result<String
     }
     document["app_name"] = toml_edit::value(name);
     Ok(document.to_string())
+}
+
+/// Digest of an app.toml without its `app_name`, and of the `files` its integrations reference.
+///
+/// Other tools compute the same digest, so keep it stable. It is the SHA-256 of the compact JSON
+/// `{"app_toml":TEXT,"files":{PATH:CONTENT}}` with sorted paths, where TEXT is app.toml after
+/// `toml_edit` removed the `app_name` key, along with the comments directly attached to it.
+pub(crate) fn app_config_digest(
+    app_toml: &str,
+    files: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<ContentDigest> {
+    #[derive(Serialize)]
+    struct Content<'a> {
+        app_toml: &'a str,
+        files: &'a std::collections::BTreeMap<String, String>,
+    }
+    let mut document = app_toml.parse::<toml_edit::DocumentMut>()?;
+    document.remove("app_name");
+    let content = serde_json::to_vec(&Content {
+        app_toml: &document.to_string(),
+        files,
+    })?;
+    Ok(ContentDigest(Digest(Sha256::digest(content).into())))
 }
 
 #[derive(Debug, Clone, JsonSchema, Serialize)]
