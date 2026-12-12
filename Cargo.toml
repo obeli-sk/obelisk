@@ -297,10 +297,10 @@ hashbrown = { version = "0.17.2", features = ["serde"] }
 hdrhistogram = { version = "7.6.0", default-features = false }
 http = "1.6.0"
 http-body-util = "0.1"
-hyper = "1.13.0"
+hyper = "1.13.1"
 hyper-util = { version = "0.1", features = ["tokio"] }
 id-arena = "2.3.0"
-indexmap = { version = "2.14", features = ["serde"] }
+indexmap = { version = "2.15", features = ["serde"] }
 insta = { version = "1.49.0", features = ["json"] }
 itertools = "0.15"
 jsonwebtoken = { version = "10", default-features = false } # keep in sync with oci-client's jsonwebtoken
@@ -337,8 +337,8 @@ rusqlite = { version = "0.41", features = [
 schemars = { version = "1.2.3", features = ["indexmap2", "jiff02"] }
 secrecy = "0.10.3"
 semver = "1.0.28"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
 serde_with = "3.25.0"
 hmac = "0.13.0"
 sha2 = "0.11.3"
