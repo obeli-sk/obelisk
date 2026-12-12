@@ -5,6 +5,7 @@ use hyper::body::{Body, Bytes, Frame, Incoming};
 use hyper::client::conn::http1::SendRequest;
 use hyper::http::uri::Scheme;
 use hyper_util::rt::TokioIo;
+use rustls::crypto::CryptoProvider;
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use std::collections::HashMap;
 use std::future::Future;
@@ -88,7 +89,11 @@ pub fn system_tls_config() -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
     static CONFIG: OnceLock<Result<Arc<rustls::ClientConfig>, rustls::Error>> = OnceLock::new();
     CONFIG
         .get_or_init(|| {
-            let config = rustls::ClientConfig::builder()
+            let provider = CryptoProvider::get_default()
+                .expect("default tls provider must be installed")
+                .clone();
+            let config = rustls::ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()?
                 .with_platform_verifier()?
                 .with_no_client_auth();
             Ok(Arc::new(config))
@@ -519,7 +524,11 @@ MC4CAQAwBQYDK2VwBCIEIEgRU4uLN4B6ztTuqKEGHyq8pBOiboLniYByda1KX7cc
 
     #[tokio::test]
     async fn untrusted_certificate_is_rejected() {
-        let server_config = rustls::ServerConfig::builder()
+        test_utils::set_up();
+        let provider = CryptoProvider::get_default().unwrap().clone();
+        let server_config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(
                 vec![CertificateDer::from_pem_slice(SELF_SIGNED_CERT.as_bytes()).unwrap()],

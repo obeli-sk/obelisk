@@ -46,6 +46,7 @@ use db_common::{
 use deadpool_postgres::{Client, ManagerConfig, Pool, RecyclingMethod};
 use hashbrown::{HashMap, HashSet};
 use jiff::Timestamp;
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, pem::PemObject as _};
 use rustls_platform_verifier::BuilderVerifierExt as _;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -143,7 +144,11 @@ impl PostgresTls {
 }
 
 fn tls_client_config(ca_file: Option<&Path>) -> Result<rustls::ClientConfig, anyhow::Error> {
-    let builder = rustls::ClientConfig::builder();
+    let provider = CryptoProvider::get_default()
+        .expect("default tls provider must be installed")
+        .clone();
+    let builder = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?;
     let Some(ca_file) = ca_file else {
         return Ok(builder.with_platform_verifier()?.with_no_client_auth());
     };
