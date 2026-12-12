@@ -383,13 +383,15 @@ fn text<'a>(value: &'a Value, key: &str, fallback: &'a str) -> &'a str {
 }
 
 /// Unix milliseconds as UTC time.
-fn time(ms: &Value) -> String {
-    ms.as_i64()
-        .and_then(|millis| jiff::Timestamp::from_millisecond(millis).ok())
-        .map_or_else(
-            || "unknown time".to_owned(),
-            |time| time.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
-        )
+fn timestamp(value: &Value) -> Option<jiff::Timestamp> {
+    value.as_str().and_then(|text| text.parse().ok())
+}
+
+fn time(value: &Value) -> String {
+    timestamp(value).map_or_else(
+        || "unknown time".to_owned(),
+        |time| time.strftime("%Y-%m-%d %H:%M:%S UTC").to_string(),
+    )
 }
 
 /// Health check of a started Machine and a failing scheduled wake-up.
@@ -654,9 +656,7 @@ fn token(out: &mut String, value: &Value) {
     };
     let state = if value["revoked"] == true {
         "revoked"
-    } else if value["expires_at"]
-        .as_i64()
-        .is_some_and(|expiry| expiry <= jiff::Timestamp::now().as_second())
+    } else if timestamp(&value["expires_at"]).is_some_and(|expiry| expiry <= jiff::Timestamp::now())
     {
         "expired"
     } else {
@@ -685,10 +685,7 @@ fn token(out: &mut String, value: &Value) {
     if value["sync"]["status"] == "pending" {
         out.push_str("Access changes pending.\n");
     }
-    if let Some(expiry) = value["expires_at"]
-        .as_i64()
-        .and_then(|expiry| jiff::Timestamp::from_second(expiry).ok())
-    {
+    if let Some(expiry) = timestamp(&value["expires_at"]) {
         let _ = writeln!(out, "Expires: {expiry}");
     }
 }
@@ -777,8 +774,8 @@ mod tests {
             "app":{"app_name":"demo","status":"running"},
             "machine_state":"started",
             "api_ready":false,
-            "health":{"status":"critical","critical_since":1_762_180_000_000_u64},
-            "wake_failure":{"wake_at":1_762_180_000_000_u64,"attempts":3,"retry_after":1_762_180_060_000_u64,"error":"host unavailable"},
+            "health":{"status":"critical","critical_since":"2025-11-03T14:26:40.000Z"},
+            "wake_failure":{"wake_at":"2025-11-03T14:26:40.000Z","attempts":3,"retry_after":"2025-11-03T14:27:40.000Z","error":"host unavailable"},
         }));
         assert!(
             out.contains("Health: critical since 2025-11-03 14:26:40 UTC\n"),
@@ -807,8 +804,8 @@ mod tests {
     #[test]
     fn events_list_newest_first() {
         let out = Summary::Events.render(&json!({"events":[
-            {"event_id":2,"created_at":1_762_180_060_000_u64,"level":"info","code":"machine.health.recovered","message":"Health check recovered after 60 s","details":null},
-            {"event_id":1,"created_at":1_762_180_000_000_u64,"level":"warn","code":"machine.health.critical","message":"Health check is critical","details":{}},
+            {"event_id":2,"created_at":"2025-11-03T14:27:40.000Z","level":"info","code":"machine.health.recovered","message":"Health check recovered after 60 s","details":null},
+            {"event_id":1,"created_at":"2025-11-03T14:26:40.000Z","level":"warn","code":"machine.health.critical","message":"Health check is critical","details":{}},
         ]}));
         assert_eq!(
             out,
@@ -825,14 +822,14 @@ mod tests {
     fn account_status_lists_hold_apps_and_allowances() {
         let out = Summary::Account.render(&json!({
             "plan":{"name":"Hobby","price_usd":15},"apps_allowed":4,
-            "hold":{"reason":"budget.storage_class_a","message":"Writes and lists used up.","created_at":1},
-            "from":0,"to":0,
+            "hold":{"reason":"budget.storage_class_a","message":"Writes and lists used up.","created_at":"1970-01-01T00:00:00.001Z"},
+            "from":"1970-01-01T00:00:00.000Z","to":"1970-01-01T00:00:00.000Z",
             "budgets":[
                 {"kind":"storage_class_a","allowance":400_000,"used":400_100,"state":"exhausted"},
                 {"kind":"llm","allowance":4.5,"used":1.2,"state":"ok"},
                 {"kind":"stored_bytes","allowance":5_368_709_120_u64,"used":104_857_600,"state":"ok"}],
             "apps":[{"app_name":"demo","status":"stopped","enabled":true},{"app_name":"old","status":"stopped","enabled":false}],
-            "events":[{"event_id":1,"created_at":1_762_180_000_000_u64,"level":"info","code":"account.hold.applied","message":"Apps stopped"}]
+            "events":[{"event_id":1,"created_at":"2025-11-03T14:26:40.000Z","level":"info","code":"account.hold.applied","message":"Apps stopped"}]
         }));
         assert_eq!(
             out,

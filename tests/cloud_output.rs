@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 #[tokio::test]
 async fn cloud_output() {
-    const PARENT_EXPIRY: i64 = 2_524_608_000;
+    const PARENT_EXPIRY: &str = "2050-01-01T00:00:00.000Z";
     const PARENT_EXPIRY_TEXT: &str = "2050-01-01T00:00:00Z";
     const PARENT_GROUP: &str = "1234567890abcdef";
     let app = json!({
@@ -47,7 +47,7 @@ async fn cloud_output() {
             "/v1/apps/demo/events",
             get(|Query(query): Query<std::collections::HashMap<String, String>>| async move {
                 Json(json!({"events":[{
-                    "event_id":1, "created_at":0, "level":"warn", "code":"machine.health.critical",
+                    "event_id":1, "created_at":"1970-01-01T00:00:00.000Z", "level":"warn", "code":"machine.health.critical",
                     "message":format!("limit {}", query["limit"]), "details":null
                 }]}))
             }),
@@ -71,14 +71,14 @@ async fn cloud_output() {
         }).post(|Json(body): Json<Value>| async move {
             assert!(body.get("hash").is_none());
             assert!(body["global"] == true || !body["apps"].as_array().unwrap().is_empty());
-            let expiry = body["expires_at"].as_i64().unwrap();
-            assert!(expiry <= PARENT_EXPIRY);
+            let expiry: jiff::Timestamp = body["expires_at"].as_str().unwrap().parse().unwrap();
+            assert!(expiry <= PARENT_EXPIRY.parse().unwrap());
             // Omitted grants take the server's defaults.
             let access = body.get("access").cloned().unwrap_or(json!("full"));
             let permissions = body.get("permissions").cloned().unwrap_or_else(|| {
                 if body["global"] == true { json!(["create_apps", "manage_tokens"]) } else { json!([]) }
             });
-            Json(json!({"token_id":"T_ID", "token":"obk_secret", "name":body["name"], "creation":body, "access":access, "permissions":permissions, "revoked":false, "expires_at":expiry}))
+            Json(json!({"token_id":"T_ID", "token":"obk_secret", "name":body["name"], "creation":body, "access":access, "permissions":permissions, "revoked":false, "expires_at":format!("{expiry:.3}")}))
         }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());

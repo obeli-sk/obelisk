@@ -639,7 +639,7 @@ async fn parent_token_expiry(
     client: &Client,
     path: &[&str],
     api_token: Option<&SecretString>,
-) -> anyhow::Result<Option<i64>> {
+) -> anyhow::Result<Option<jiff::Timestamp>> {
     let Some(group) = api_token.and_then(token_group) else {
         return Ok(None);
     };
@@ -656,14 +656,12 @@ async fn parent_token_expiry(
         Ok(None)
     } else {
         Ok(Some(
-            expiry.as_i64().context("Invalid parent token expiry")?,
+            expiry
+                .as_str()
+                .and_then(|expiry| expiry.parse().ok())
+                .context("Invalid parent token expiry")?,
         ))
     }
-}
-
-fn token_expiry_text(expiry: i64) -> String {
-    jiff::Timestamp::from_second(expiry)
-        .map_or_else(|_| expiry.to_string(), |timestamp| timestamp.to_string())
 }
 
 async fn token_command(
@@ -694,9 +692,8 @@ async fn token_command(
                 Err(error) if error.kind() == ErrorKind::NotFound => {}
                 Err(error) => return Err(error).context("Cannot inspect the token output path"),
             }
-            let expires_at = expires_at.map(jiff::Timestamp::as_second);
             ensure!(
-                expires_at.is_none_or(|expiry| expiry >= 0),
+                expires_at.is_none_or(|expiry| expiry.as_second() >= 0),
                 "Expiry must be after the Unix epoch"
             );
             let directory = output
@@ -706,14 +703,13 @@ async fn token_command(
             let mut file = tempfile::NamedTempFile::new_in(directory)
                 .context("Cannot create private token file")?;
             let parent_expiry = parent_token_expiry(client, &path, api_token).await?;
-            if let Some((expiry, limit)) = expires_at.zip(parent_expiry) {
+            if let Some((expiry, limit)) = (*expires_at).zip(parent_expiry) {
                 ensure!(
                     expiry <= limit,
-                    "Requested expiry exceeds the parent token's expiry of {}. Pass an earlier or equal --expires-at",
-                    token_expiry_text(limit)
+                    "Requested expiry exceeds the parent token's expiry of {limit}. Pass an earlier or equal --expires-at"
                 );
             }
-            let mut body = json!({"name":name,"global":scope.is_empty(),"apps":scope,"expires_at":expires_at.or(parent_expiry)});
+            let mut body = json!({"name":name,"global":scope.is_empty(),"apps":scope,"expires_at":expires_at.or(parent_expiry).map(|expiry| expiry.to_string())});
             // Omitted grants take the server's defaults.
             if let Some(access) = access {
                 body["access"] = json!(access);
@@ -753,10 +749,7 @@ async fn token_command(
                     )
                 })?;
             if let Some(expiry) = parent_expiry.filter(|_| expires_at.is_none()) {
-                eprintln!(
-                    "Inherited the parent token's expiry of {}.",
-                    token_expiry_text(expiry)
-                );
+                eprintln!("Inherited the parent token's expiry of {expiry}.");
             }
             value["token_file"] = json!(output);
             Ok(value)
