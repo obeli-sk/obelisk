@@ -2,11 +2,11 @@ cargo-edit-upgrade 0.13.14
 cargo-insta 1.49.0
 cargo-nextest 0.9.151
 litecli litecli, version 1.17.1
-litestream 0.5.18
+litestream 0.5.19
 nixpkgs-fmt 1.3.0
 pkg-config 0.29.2
 rustc 1.100.0 (0ef1bc386 2026-11-09)
 rust-version 1.100.0
-wasm-tools 1.263.0
+wasm-tools 1.264.0
 cargo-zigbuild 0.24.1
 ldd (GNU libc) 2.44
