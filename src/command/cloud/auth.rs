@@ -358,7 +358,7 @@ struct Redeemed {
     token: String,
     token_id: String,
     name: String,
-    expires_at: i64,
+    expires_at: jiff::Timestamp,
     apps_domain: String,
     user_slug: String,
 }
@@ -418,7 +418,7 @@ async fn finish_login(
         api_token: redeemed.token,
         token_id: redeemed.token_id,
         token_name: redeemed.name,
-        expires_at: redeemed.expires_at,
+        expires_at: redeemed.expires_at.as_second(),
     };
     let mut store = Store::load(path)?;
     let (name, previous) = match store.insert(account.clone(), alias, default) {
@@ -894,7 +894,7 @@ mod tests {
                         "token": "obk_new",
                         "token_id": "2".repeat(32),
                         "name": "cli-laptop-abcdef",
-                        "expires_at": 4_000_000_000_i64,
+                        "expires_at": "2096-10-02T07:06:40.000Z",
                         "apps_domain": "apps.test",
                         "user_slug": "alice",
                     })))
