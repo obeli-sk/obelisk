@@ -6,10 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0-rc.26](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.25...v0.43.0-rc.26)
+
+This release candidate raises the app name limit to 40 characters and updates the cloud CLI for
+ObeliskNet's RFC 3339 timestamps.
+
 ### Changed
 
 - *(config, cloud)* App names can be up to 40 characters long. The limit was 25 for local servers
-  and 20 for cloud apps.
+  and 20 for cloud apps. [#1464](https://github.com/obeli-sk/obelisk/pull/1464)
+- **Breaking (RC):** *(cloud)* The CLI reads ObeliskNet timestamps as RFC 3339 strings and sends
+  token expiry in the same format. Scripts consuming `cloud` JSON output must parse timestamps as
+  strings instead of Unix integers. [#1467](https://github.com/obeli-sk/obelisk/pull/1467)
 
 ## [0.43.0-rc.25](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.24...v0.43.0-rc.25)
 
