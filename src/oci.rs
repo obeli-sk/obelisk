@@ -10,7 +10,7 @@ use http::HeaderValue;
 use oci_client::{
     Reference,
     client::ImageLayer,
-    errors::OciDistributionError,
+    errors::{OciDistributionError, OciErrorCode},
     manifest::{OciDescriptor, OciImageManifest, OciManifest},
 };
 use oci_wasm::{ToConfig, WASM_MANIFEST_MEDIA_TYPE, WasmClient, WasmConfig};
@@ -707,15 +707,115 @@ fn prepare_script(
     )
 }
 
-/// Push the image under `reference`. Prints the pushed reference with the `oci://` prefix as the
-/// last stdout line.
-pub(crate) async fn push(image: PreparedImage, reference: &Reference) -> anyhow::Result<()> {
+/// A previously pushed image passed to `--unless-same`: `oci://` reference with a digest.
+#[derive(Debug, Clone)]
+pub(crate) struct UnlessSame {
+    /// As given on the command line, without the `oci://` prefix; printed back when reused.
+    original: String,
+    reference: Reference,
+    digest: Digest,
+}
+
+impl FromStr for UnlessSame {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let original = s.strip_prefix(OCI_SCHEMA_PREFIX).ok_or_else(|| {
+            format!("OCI reference must start with `{OCI_SCHEMA_PREFIX}`, got: {s}")
+        })?;
+        let reference = Reference::from_str(original).map_err(|e| e.to_string())?;
+        let digest = reference
+            .digest()
+            .ok_or_else(|| format!("OCI reference must contain a `@sha256:` digest, got: {s}"))?;
+        let digest = Digest::from_str(digest).map_err(|e| format!("invalid digest in {s}: {e}"))?;
+        Ok(Self {
+            original: original.to_string(),
+            reference,
+            digest,
+        })
+    }
+}
+
+/// The digest reference to probe when `unless_same` names the image about to be pushed to the
+/// same repository, `None` when the image must be pushed.
+fn unless_same_probe(
+    manifest_digest: &Digest,
+    target: &Reference,
+    unless_same: &UnlessSame,
+) -> Option<Reference> {
+    let existing = &unless_same.reference;
+    if unless_same.digest != *manifest_digest {
+        info!("Manifest digest {manifest_digest} differs from {existing}, pushing");
+        return None;
+    }
+    if existing.resolve_registry() != target.resolve_registry()
+        || existing.repository() != target.repository()
+    {
+        info!("{existing} is in a different repository than {target}, pushing");
+        return None;
+    }
+    Some(Reference::with_digest(
+        existing.registry().to_string(),
+        existing.repository().to_string(),
+        manifest_digest.to_string(),
+    ))
+}
+
+/// Whether the registry still has the manifest of a digest reference. Not-found answers are
+/// final, other errors are retried and then returned.
+async fn manifest_exists(
+    client: &oci_client::Client,
+    reference: &Reference,
+    auth: &oci_client::secrets::RegistryAuth,
+    retries: u64,
+) -> anyhow::Result<bool> {
+    fn is_not_found(err: &OciDistributionError) -> bool {
+        match err {
+            OciDistributionError::ImageManifestNotFoundError(_) => true,
+            OciDistributionError::ServerError { code, .. } => *code == 404,
+            OciDistributionError::RegistryError { envelope, .. } => {
+                envelope.errors.iter().any(|err| {
+                    matches!(
+                        err.code,
+                        OciErrorCode::ManifestUnknown
+                            | OciErrorCode::NotFound
+                            | OciErrorCode::NameUnknown
+                    )
+                })
+            }
+            _ => false,
+        }
+    }
+    retry(
+        || async {
+            match client.fetch_manifest_digest(reference, auth).await {
+                Ok(_) => Ok(true),
+                Err(err) if is_not_found(&err) => Ok(false),
+                Err(err) => Err(err),
+            }
+        },
+        retries,
+        "checking the manifest",
+    )
+    .await
+    .with_context(|| format!("cannot check whether {reference} exists"))
+}
+
+/// Push the image under `reference`, unless `unless_same` names an image with the same manifest
+/// digest in the same repository that the registry still has. Prints the pushed or reused
+/// reference with the `oci://` prefix as the last stdout line.
+pub(crate) async fn push(
+    image: PreparedImage,
+    reference: &Reference,
+    unless_same: Option<&UnlessSame>,
+) -> anyhow::Result<()> {
     let auth = get_oci_auth(reference)?;
     let pushed = push_with_client(
         &oci_client::Client::default(),
         &auth,
         image,
         reference,
+        unless_same,
         OCI_CLIENT_RETRIES,
     )
     .await?;
@@ -729,12 +829,22 @@ async fn push_with_client(
     auth: &oci_client::secrets::RegistryAuth,
     image: PreparedImage,
     reference: &Reference,
+    unless_same: Option<&UnlessSame>,
     retries: u64,
 ) -> anyhow::Result<String> {
     if reference.digest().is_some() {
         bail!("cannot push a digest reference");
     }
     let digest = &image.manifest_digest;
+    if let Some(unless_same) = unless_same
+        && let Some(probe) = unless_same_probe(digest, reference, unless_same)
+    {
+        if manifest_exists(client, &probe, auth, retries).await? {
+            info!("Image {} is unchanged, not pushed", unless_same.original);
+            return Ok(unless_same.original.clone());
+        }
+        info!("{probe} is no longer in the registry, pushing");
+    }
     debug!("Pushing {reference}@{digest}");
     client
         .store_auth_if_needed(reference.resolve_registry(), auth)
@@ -983,6 +1093,37 @@ mod tests {
         assert_ne!(exec("a"), js("a", "A"), "media types differ");
     }
 
+    #[test]
+    fn unless_same_requires_prefix_and_digest() {
+        let digest = Digest([1; 32]);
+        assert!(UnlessSame::from_str("registry.example/repo:tag").is_err());
+        assert!(UnlessSame::from_str("oci://registry.example/repo:tag").is_err());
+        let parsed =
+            UnlessSame::from_str(&format!("oci://registry.example/repo:tag@{digest}")).unwrap();
+        assert_eq!(parsed.digest, digest);
+        assert_eq!(
+            parsed.original,
+            format!("registry.example/repo:tag@{digest}")
+        );
+    }
+
+    #[test]
+    fn unless_same_probe_requires_same_digest_and_repository() {
+        let digest = Digest([1; 32]);
+        let target = Reference::from_str("registry.example/repo:new").unwrap();
+        let same =
+            UnlessSame::from_str(&format!("oci://registry.example/repo:old@{digest}")).unwrap();
+        let probe = unless_same_probe(&digest, &target, &same).unwrap();
+        assert_eq!(probe.to_string(), format!("registry.example/repo@{digest}"));
+        assert!(unless_same_probe(&Digest([2; 32]), &target, &same).is_none());
+        let other_repo =
+            UnlessSame::from_str(&format!("oci://registry.example/other:old@{digest}")).unwrap();
+        assert!(unless_same_probe(&digest, &target, &other_repo).is_none());
+        let other_registry =
+            UnlessSame::from_str(&format!("oci://other.example/repo:old@{digest}")).unwrap();
+        assert!(unless_same_probe(&digest, &target, &other_registry).is_none());
+    }
+
     struct Registry {
         server: MockServer,
         client: oci_client::Client,
@@ -1038,13 +1179,18 @@ mod tests {
                 .collect()
         }
 
-        async fn push(&self, image: PreparedImage) -> anyhow::Result<String> {
+        async fn push(
+            &self,
+            image: PreparedImage,
+            unless_same: Option<&UnlessSame>,
+        ) -> anyhow::Result<String> {
             let target = Reference::from_str(&format!("{}/repo:new", self.host())).unwrap();
             push_with_client(
                 &self.client,
                 &oci_client::secrets::RegistryAuth::Anonymous,
                 image,
                 &target,
+                unless_same,
                 0,
             )
             .await
@@ -1061,10 +1207,93 @@ mod tests {
         registry.accept_pushes().await;
         let image = image();
         let digest = image.manifest_digest.clone();
-        let pushed = registry.push(image).await.unwrap();
+        let pushed = registry.push(image, None).await.unwrap();
         assert_eq!(pushed, format!("{}/repo:new@{digest}", registry.host()));
         let puts = registry.manifest_puts().await;
         assert_eq!(puts.len(), 1);
         assert_eq!(Digest(Sha256::digest(&puts[0]).into()), digest);
+    }
+
+    #[tokio::test]
+    async fn unless_same_skips_push_when_manifest_exists() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let digest = image().manifest_digest;
+        Mock::given(method("HEAD"))
+            .and(path(format!("/v2/repo/manifests/{digest}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Docker-Content-Digest", digest.to_string()),
+            )
+            .mount(&registry.server)
+            .await;
+        let original = format!("{}/repo:old@{digest}", registry.host());
+        let unless_same = UnlessSame::from_str(&format!("oci://{original}")).unwrap();
+        let pushed = registry.push(image(), Some(&unless_same)).await.unwrap();
+        assert_eq!(pushed, original);
+        assert!(registry.manifest_puts().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unless_same_pushes_when_manifest_is_gone() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let digest = image().manifest_digest;
+        Mock::given(path(format!("/v2/repo/manifests/{digest}")))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "errors": [{"code": "MANIFEST_UNKNOWN", "message": "manifest unknown"}]
+            })))
+            .mount(&registry.server)
+            .await;
+        let unless_same =
+            UnlessSame::from_str(&format!("oci://{}/repo:old@{digest}", registry.host())).unwrap();
+        let pushed = registry.push(image(), Some(&unless_same)).await.unwrap();
+        assert_eq!(pushed, format!("{}/repo:new@{digest}", registry.host()));
+        assert_eq!(registry.manifest_puts().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unless_same_pushes_when_digest_differs() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let unless_same = UnlessSame::from_str(&format!(
+            "oci://{}/repo:old@{}",
+            registry.host(),
+            Digest([1; 32])
+        ))
+        .unwrap();
+        registry.push(image(), Some(&unless_same)).await.unwrap();
+        assert_eq!(registry.manifest_puts().await.len(), 1);
+        let heads = registry
+            .server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|req| req.method == wiremock::http::Method::HEAD)
+            .count();
+        assert_eq!(heads, 0, "no registry check without a digest match");
+    }
+
+    #[tokio::test]
+    async fn unless_same_fails_on_registry_error() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let digest = image().manifest_digest;
+        Mock::given(path(format!("/v2/repo/manifests/{digest}")))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&registry.server)
+            .await;
+        let unless_same =
+            UnlessSame::from_str(&format!("oci://{}/repo:old@{digest}", registry.host())).unwrap();
+        let err = registry
+            .push(image(), Some(&unless_same))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot check whether"),
+            "{err:#}"
+        );
+        assert!(registry.manifest_puts().await.is_empty());
     }
 }

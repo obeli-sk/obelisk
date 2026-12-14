@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(cli)* `component push --unless-same <oci://repo:tag@sha256:digest>` skips the push and prints
+  the given reference when the image would have the same manifest digest, is in the same repository
+  and is still in the registry.
+
 ### Changed
 
 - *(cli)* `component push` of a WASM component is deterministic: the image config's `created`

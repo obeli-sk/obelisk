@@ -979,6 +979,15 @@ pub(crate) enum Component {
         /// use them for frame keys they do not map themselves.
         #[arg(long)]
         backtrace_sources: bool,
+        /// A previous push result, `oci://repo:tag@sha256:digest`. When the image to push has the
+        /// same manifest digest, is in the same repository and is still in the registry, nothing
+        /// is pushed and this reference is printed instead.
+        #[arg(
+            long,
+            value_name = "OCI_REFERENCE",
+            value_parser = |s: &str| s.parse::<crate::oci::UnlessSame>().map(Box::new),
+        )]
+        unless_same: Option<Box<crate::oci::UnlessSame>>,
     },
     /// Add a component to the deployment TOML configuration file from an OCI reference.
     Add {

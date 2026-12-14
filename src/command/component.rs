@@ -63,7 +63,17 @@ impl args::Component {
                 deployment,
                 location,
                 backtrace_sources,
-            } => push_component(&component_name, &deployment, &location, backtrace_sources).await,
+                unless_same,
+            } => {
+                push_component(
+                    &component_name,
+                    &deployment,
+                    &location,
+                    backtrace_sources,
+                    unless_same.as_deref(),
+                )
+                .await
+            }
             args::Component::Add {
                 location,
                 component_name,
@@ -310,6 +320,7 @@ async fn push_component(
     deployment_path: &std::path::Path,
     reference: &oci_client::Reference,
     include_backtrace_sources: bool,
+    unless_same: Option<&oci::UnlessSame>,
 ) -> anyhow::Result<()> {
     if reference.digest().is_some() {
         bail!("cannot push a digest reference");
@@ -366,7 +377,7 @@ async fn push_component(
         }
         ComponentPushData::Exec { script, metadata } => oci::prepare_exec(script, &metadata)?,
     };
-    oci::push(image, reference).await
+    oci::push(image, reference, unless_same).await
 }
 
 async fn add_component_from_oci(
