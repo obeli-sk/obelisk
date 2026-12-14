@@ -6,15 +6,18 @@ use crate::config::{
 use crate::javascript::graph::JsGraph;
 use anyhow::{Context, bail, ensure};
 use concepts::{ContentDigest, FunctionFqn, component_id::Digest};
-use futures_util::TryFutureExt;
+use http::HeaderValue;
 use oci_client::{
     Reference,
-    errors::OciDistributionError,
-    manifest::{OciDescriptor, OciImageManifest},
+    client::ImageLayer,
+    errors::{OciDistributionError, OciErrorCode},
+    manifest::{OciDescriptor, OciImageManifest, OciManifest},
 };
 use oci_wasm::{ToConfig, WASM_MANIFEST_MEDIA_TYPE, WasmClient, WasmConfig};
+use olpc_cjson::CanonicalFormatter;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use std::{
     collections::BTreeMap,
     future::Future,
@@ -552,35 +555,85 @@ fn get_oci_auth(reference: &Reference) -> Result<oci_client::secrets::RegistryAu
     Ok(oci_client::secrets::RegistryAuth::Anonymous)
 }
 
-pub(crate) async fn push(
-    wasm_path: PathBuf,
-    reference: &Reference,
+/// Placeholder for the config's `created` field: the WASM OCI artifact spec requires it, but a
+/// timestamp would give every push of the same component a different manifest digest.
+const WASM_CONFIG_CREATED: &str = "1970-01-01T00:00:00Z";
+
+/// A component image built locally: the blobs and the exact manifest bytes that get pushed.
+/// The manifest digest is known before any network access and cannot differ from the pushed one.
+pub(crate) struct PreparedImage {
+    layers: Vec<ImageLayer>,
+    config: oci_client::client::Config,
+    manifest: Vec<u8>,
+    manifest_content_type: String,
+    manifest_digest: Digest,
+}
+
+impl PreparedImage {
+    fn new(
+        layers: Vec<ImageLayer>,
+        config: oci_client::client::Config,
+        annotations: BTreeMap<String, String>,
+        manifest_media_type: &str,
+    ) -> anyhow::Result<Self> {
+        let mut manifest = OciImageManifest::build(&layers, &config, Some(annotations));
+        manifest.media_type = Some(manifest_media_type.to_string());
+        let manifest = OciManifest::Image(manifest);
+        let manifest_content_type = manifest.content_type().to_string();
+        // Canonical JSON, as `oci_client::Client::push_manifest` serializes it, see
+        // https://github.com/opencontainers/image-spec/blob/main/considerations.md#json
+        let mut body = Vec::new();
+        manifest
+            .serialize(&mut serde_json::Serializer::with_formatter(
+                &mut body,
+                CanonicalFormatter::new(),
+            ))
+            .context("cannot serialize the manifest")?;
+        let manifest_digest = Digest(Sha256::digest(&body).into());
+        Ok(Self {
+            layers,
+            config,
+            manifest: body,
+            manifest_content_type,
+            manifest_digest,
+        })
+    }
+}
+
+/// Build the image of a WASM component.
+pub(crate) async fn prepare_wasm(
+    wasm_path: &Path,
     metadata: &ComponentMetadataAnnotation,
     backtrace_sources: &BacktraceSources,
-) -> Result<(), anyhow::Error> {
-    if reference.digest().is_some() {
-        bail!("cannot push a digest reference");
-    }
+) -> anyhow::Result<PreparedImage> {
     // Sanity check: Is it really a WASM Component?
-    if WasmComponent::verify_wasm(&wasm_path).is_err() {
+    let wasm_path = if WasmComponent::verify_wasm(wasm_path).is_err() {
         // Attempt to convert the core module to a component
         let output_parent = wasm_path
             .parent()
             .expect("direct parent of a file is never None");
-        let input_digest = calculate_sha256_file(&wasm_path).await?;
-        WasmComponent::convert_core_module_to_component(&wasm_path, &input_digest, output_parent)
+        let input_digest = calculate_sha256_file(wasm_path).await?;
+        WasmComponent::convert_core_module_to_component(wasm_path, &input_digest, output_parent)
             .await?
-            .context(
-                "input file is not a WASM Component, and conversion from core module failed",
-            )?;
-    }
-    debug!("Pushing...");
-    let client = WasmClientWithRetry::new(OCI_CLIENT_RETRIES);
-    let (conf, layer) = WasmConfig::from_component(&wasm_path, None)
+            .context("input file is not a WASM Component, and conversion from core module failed")?
+    } else {
+        wasm_path.to_path_buf()
+    };
+    let raw = tokio::fs::read(&wasm_path)
         .await
-        .context("Unable to parse component")?;
-    let auth = get_oci_auth(reference)?;
+        .with_context(|| format!("cannot read {wasm_path:?}"))?;
+    prepare_wasm_raw(raw, metadata, backtrace_sources)
+}
 
+fn prepare_wasm_raw(
+    raw: Vec<u8>,
+    metadata: &ComponentMetadataAnnotation,
+    backtrace_sources: &BacktraceSources,
+) -> anyhow::Result<PreparedImage> {
+    let (mut config, layer) =
+        WasmConfig::from_raw_component(raw, None).context("Unable to parse component")?;
+    config.created =
+        serde_json::from_value(serde_json::Value::from(WASM_CONFIG_CREATED)).expect("valid date");
     let mut annotations = BTreeMap::from([(
         METADATA_ANNOTATION_KEY.to_string(),
         serde_json::to_string(metadata)?,
@@ -591,29 +644,19 @@ pub(crate) async fn push(
             serde_json::to_string(backtrace_sources)?,
         );
     }
-    let resp = client
-        .push(reference, &auth, layer, conf, Some(annotations))
-        .await
-        .context("Unable to push image")?;
-
-    if let Some(digest) = resp.manifest_url.rsplit("manifests/sha256:").next() {
-        println!("{OCI_SCHEMA_PREFIX}{reference}@sha256:{digest}");
-    } else {
-        println!("{OCI_SCHEMA_PREFIX}{reference}");
-    }
-    Ok(())
+    PreparedImage::new(
+        vec![layer],
+        config.to_config()?,
+        annotations,
+        WASM_MANIFEST_MEDIA_TYPE,
+    )
 }
 
-/// Push a JS source or module graph to an OCI registry.
-pub(crate) async fn push_js(
+/// Build the image of a JS source or module graph.
+pub(crate) fn prepare_js(
     js_source: JsPushSource,
-    reference: &Reference,
     metadata: &ComponentMetadataAnnotation,
-) -> Result<(), anyhow::Error> {
-    if reference.digest().is_some() {
-        bail!("cannot push a digest reference");
-    }
-
+) -> anyhow::Result<PreparedImage> {
     let (data, media_type) = match js_source {
         JsPushSource::Single(source) => (source.into_bytes(), JS_LAYER_MEDIA_TYPE),
         JsPushSource::Graph(graph) => (
@@ -621,106 +664,221 @@ pub(crate) async fn push_js(
             JS_GRAPH_LAYER_MEDIA_TYPE,
         ),
     };
-    let layer = oci_client::client::ImageLayer::new(data, media_type.to_string(), None);
+    prepare_script(
+        ImageLayer::new(data, media_type.to_string(), None),
+        "application/vnd.obelisk.js.config.v0+json",
+        metadata,
+    )
+}
 
+/// Build the image of an exec activity script.
+pub(crate) fn prepare_exec(
+    script: String,
+    metadata: &ComponentMetadataAnnotation,
+) -> anyhow::Result<PreparedImage> {
+    prepare_script(
+        ImageLayer::new(script.into_bytes(), EXEC_LAYER_MEDIA_TYPE.to_string(), None),
+        "application/vnd.obelisk.exec.config.v0+json",
+        metadata,
+    )
+}
+
+fn prepare_script(
+    layer: ImageLayer,
+    config_media_type: &str,
+    metadata: &ComponentMetadataAnnotation,
+) -> anyhow::Result<PreparedImage> {
     // Minimal empty config blob
     let config = oci_client::client::Config {
         data: b"{}".as_slice().into(),
-        media_type: "application/vnd.obelisk.js.config.v0+json".to_string(),
+        media_type: config_media_type.to_string(),
         annotations: None,
     };
-
     let annotations = BTreeMap::from([(
         METADATA_ANNOTATION_KEY.to_string(),
         serde_json::to_string(metadata)?,
     )]);
+    // Standard OCI manifest media type (not WASM-specific)
+    PreparedImage::new(
+        vec![layer],
+        config,
+        annotations,
+        oci_client::manifest::OCI_IMAGE_MEDIA_TYPE,
+    )
+}
 
-    let layers = vec![layer];
-    let mut manifest = OciImageManifest::build(&layers, &config, Some(annotations));
-    // Use standard OCI manifest media type (not WASM-specific)
-    manifest.media_type = Some("application/vnd.oci.image.manifest.v1+json".to_string());
+/// A previously pushed image passed to `--unless-same`: `oci://` reference with a digest.
+#[derive(Debug, Clone)]
+pub(crate) struct UnlessSame {
+    /// As given on the command line, without the `oci://` prefix; printed back when reused.
+    original: String,
+    reference: Reference,
+    digest: Digest,
+}
 
-    let auth = get_oci_auth(reference)?;
-    let raw_client = oci_client::Client::default();
-    let resp = retry(
-        || {
-            raw_client.push(
-                reference,
-                &layers,
-                config.clone(),
-                &auth,
-                Some(manifest.clone()),
-            )
+impl FromStr for UnlessSame {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let original = s.strip_prefix(OCI_SCHEMA_PREFIX).ok_or_else(|| {
+            format!("OCI reference must start with `{OCI_SCHEMA_PREFIX}`, got: {s}")
+        })?;
+        let reference = Reference::from_str(original).map_err(|e| e.to_string())?;
+        let digest = reference
+            .digest()
+            .ok_or_else(|| format!("OCI reference must contain a `@sha256:` digest, got: {s}"))?;
+        let digest = Digest::from_str(digest).map_err(|e| format!("invalid digest in {s}: {e}"))?;
+        Ok(Self {
+            original: original.to_string(),
+            reference,
+            digest,
+        })
+    }
+}
+
+/// The digest reference to probe when `unless_same` names the image about to be pushed to the
+/// same repository, `None` when the image must be pushed.
+fn unless_same_probe(
+    manifest_digest: &Digest,
+    target: &Reference,
+    unless_same: &UnlessSame,
+) -> Option<Reference> {
+    let existing = &unless_same.reference;
+    if unless_same.digest != *manifest_digest {
+        info!("Manifest digest {manifest_digest} differs from {existing}, pushing");
+        return None;
+    }
+    if existing.resolve_registry() != target.resolve_registry()
+        || existing.repository() != target.repository()
+    {
+        info!("{existing} is in a different repository than {target}, pushing");
+        return None;
+    }
+    Some(Reference::with_digest(
+        existing.registry().to_string(),
+        existing.repository().to_string(),
+        manifest_digest.to_string(),
+    ))
+}
+
+/// Whether the registry still has the manifest of a digest reference. Not-found answers are
+/// final, other errors are retried and then returned.
+async fn manifest_exists(
+    client: &oci_client::Client,
+    reference: &Reference,
+    auth: &oci_client::secrets::RegistryAuth,
+    retries: u64,
+) -> anyhow::Result<bool> {
+    fn is_not_found(err: &OciDistributionError) -> bool {
+        match err {
+            OciDistributionError::ImageManifestNotFoundError(_) => true,
+            OciDistributionError::ServerError { code, .. } => *code == 404,
+            OciDistributionError::RegistryError { envelope, .. } => {
+                envelope.errors.iter().any(|err| {
+                    matches!(
+                        err.code,
+                        OciErrorCode::ManifestUnknown
+                            | OciErrorCode::NotFound
+                            | OciErrorCode::NameUnknown
+                    )
+                })
+            }
+            _ => false,
+        }
+    }
+    retry(
+        || async {
+            match client.fetch_manifest_digest(reference, auth).await {
+                Ok(_) => Ok(true),
+                Err(err) if is_not_found(&err) => Ok(false),
+                Err(err) => Err(err),
+            }
         },
-        OCI_CLIENT_RETRIES,
-        "pushing JS image",
+        retries,
+        "checking the manifest",
     )
     .await
-    .context("Unable to push JS image")?;
+    .with_context(|| format!("cannot check whether {reference} exists"))
+}
 
-    if let Some(digest) = resp.manifest_url.rsplit("manifests/sha256:").next() {
-        println!("{OCI_SCHEMA_PREFIX}{reference}@sha256:{digest}");
-    } else {
-        println!("{OCI_SCHEMA_PREFIX}{reference}");
-    }
+/// Push the image under `reference`, unless `unless_same` names an image with the same manifest
+/// digest in the same repository that the registry still has. Prints the pushed or reused
+/// reference with the `oci://` prefix as the last stdout line.
+pub(crate) async fn push(
+    image: PreparedImage,
+    reference: &Reference,
+    unless_same: Option<&UnlessSame>,
+) -> anyhow::Result<()> {
+    let auth = get_oci_auth(reference)?;
+    let pushed = push_with_client(
+        &oci_client::Client::default(),
+        &auth,
+        image,
+        reference,
+        unless_same,
+        OCI_CLIENT_RETRIES,
+    )
+    .await?;
+    println!("{OCI_SCHEMA_PREFIX}{pushed}");
     Ok(())
 }
 
-/// Push an exec activity script to an OCI registry.
-pub(crate) async fn push_exec(
-    script: String,
+/// Returns the reference to print, without the `oci://` prefix.
+async fn push_with_client(
+    client: &oci_client::Client,
+    auth: &oci_client::secrets::RegistryAuth,
+    image: PreparedImage,
     reference: &Reference,
-    metadata: &ComponentMetadataAnnotation,
-) -> Result<(), anyhow::Error> {
+    unless_same: Option<&UnlessSame>,
+    retries: u64,
+) -> anyhow::Result<String> {
     if reference.digest().is_some() {
         bail!("cannot push a digest reference");
     }
-
-    let layer = oci_client::client::ImageLayer::new(
-        script.into_bytes(),
-        EXEC_LAYER_MEDIA_TYPE.to_string(),
-        None,
-    );
-
-    let config = oci_client::client::Config {
-        data: b"{}".as_slice().into(),
-        media_type: "application/vnd.obelisk.exec.config.v0+json".to_string(),
-        annotations: None,
-    };
-
-    let annotations = BTreeMap::from([(
-        METADATA_ANNOTATION_KEY.to_string(),
-        serde_json::to_string(metadata)?,
-    )]);
-
-    let layers = vec![layer];
-    let mut manifest = OciImageManifest::build(&layers, &config, Some(annotations));
-    manifest.media_type = Some("application/vnd.oci.image.manifest.v1+json".to_string());
-
-    let auth = get_oci_auth(reference)?;
-    let raw_client = oci_client::Client::default();
-    let resp = retry(
-        || {
-            raw_client.push(
-                reference,
-                &layers,
-                config.clone(),
-                &auth,
-                Some(manifest.clone()),
-            )
+    let digest = &image.manifest_digest;
+    if let Some(unless_same) = unless_same
+        && let Some(probe) = unless_same_probe(digest, reference, unless_same)
+    {
+        if manifest_exists(client, &probe, auth, retries).await? {
+            info!("Image {} is unchanged, not pushed", unless_same.original);
+            return Ok(unless_same.original.clone());
+        }
+        info!("{probe} is no longer in the registry, pushing");
+    }
+    debug!("Pushing {reference}@{digest}");
+    client
+        .store_auth_if_needed(reference.resolve_registry(), auth)
+        .await;
+    let manifest_content_type = HeaderValue::from_str(&image.manifest_content_type)
+        .context("invalid manifest media type")?;
+    retry(
+        || async {
+            for layer in &image.layers {
+                client
+                    .push_blob(reference, layer.data.clone(), &layer.sha256_digest())
+                    .await?;
+            }
+            client
+                .push_blob(
+                    reference,
+                    image.config.data.clone(),
+                    &image.config.sha256_digest(),
+                )
+                .await?;
+            client
+                .push_manifest_raw(
+                    reference,
+                    image.manifest.clone(),
+                    manifest_content_type.clone(),
+                )
+                .await
         },
-        OCI_CLIENT_RETRIES,
-        "pushing exec image",
+        retries,
+        "pushing the image",
     )
     .await
-    .context("Unable to push exec image")?;
-
-    if let Some(digest) = resp.manifest_url.rsplit("manifests/sha256:").next() {
-        println!("{OCI_SCHEMA_PREFIX}{reference}@sha256:{digest}");
-    } else {
-        println!("{OCI_SCHEMA_PREFIX}{reference}");
-    }
-    Ok(())
+    .context("Unable to push image")?;
+    Ok(format!("{reference}@{digest}"))
 }
 
 /// Pull a single blob layer to a local file, verifying the sha256 digest.
@@ -844,31 +1002,298 @@ impl WasmClientWithRetry {
         )
         .await
     }
+}
 
-    #[instrument(skip_all)]
-    async fn push(
-        &self,
-        image: &Reference,
-        auth: &oci_client::secrets::RegistryAuth,
-        component_layer: oci_client::client::ImageLayer,
-        config: impl ToConfig,
-        annotations: Option<std::collections::BTreeMap<String, String>>,
-    ) -> anyhow::Result<oci_client::client::PushResponse> {
-        let layers = vec![component_layer];
-        let config = config.to_config()?;
-        let mut manifest = OciImageManifest::build(&layers, &config, annotations);
-        manifest.media_type = Some(WASM_MANIFEST_MEDIA_TYPE.to_string());
-        self.retry(
-            || {
-                let config = config.clone();
-                let manifest = manifest.clone();
-                self.client
-                    .as_ref()
-                    .push(image, &layers, config, auth, Some(manifest))
-                    .err_into()
-            },
-            "pushing the image",
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wiremock::matchers::{method, path, path_regex};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// The smallest WASM component, optionally with a custom section to vary the bytes.
+    fn component(custom: &[u8]) -> Vec<u8> {
+        let mut raw = b"\0asm\x0d\x00\x01\x00".to_vec();
+        if !custom.is_empty() {
+            let name = b"x";
+            raw.push(0); // custom section
+            raw.push(u8::try_from(1 + name.len() + custom.len()).unwrap());
+            raw.push(u8::try_from(name.len()).unwrap());
+            raw.extend_from_slice(name);
+            raw.extend_from_slice(custom);
+        }
+        raw
+    }
+
+    fn metadata(env_var: &str) -> ComponentMetadataAnnotation {
+        ComponentMetadataAnnotation::ActivityWasm {
+            env_vars: vec![env_var.to_string()],
+            allowed_hosts: Vec::new(),
+            lock_duration: None,
+        }
+    }
+
+    fn sources(source: &str) -> BacktraceSources {
+        BacktraceSources {
+            files: BTreeMap::from([("src/lib.rs".to_string(), source.to_string())]),
+        }
+    }
+
+    fn wasm_digest(custom: &[u8], env_var: &str, source: &str) -> Digest {
+        prepare_wasm_raw(component(custom), &metadata(env_var), &sources(source))
+            .unwrap()
+            .manifest_digest
+    }
+
+    #[test]
+    fn wasm_manifest_digest_is_deterministic() {
+        let image = prepare_wasm_raw(component(b"a"), &metadata("A"), &sources("fn a")).unwrap();
+        assert_eq!(
+            image.manifest_digest,
+            wasm_digest(b"a", "A", "fn a"),
+            "same inputs give the same digest"
+        );
+        assert_eq!(
+            Digest(Sha256::digest(&image.manifest).into()),
+            image.manifest_digest
+        );
+        let config: serde_json::Value = serde_json::from_slice(&image.config.data).unwrap();
+        assert_eq!(config["created"], WASM_CONFIG_CREATED);
+
+        let base = &image.manifest_digest;
+        assert_ne!(*base, wasm_digest(b"b", "A", "fn a"), "WASM bytes");
+        assert_ne!(*base, wasm_digest(b"a", "B", "fn a"), "metadata");
+        assert_ne!(*base, wasm_digest(b"a", "A", "fn b"), "backtrace sources");
+        let without_sources = prepare_wasm_raw(
+            component(b"a"),
+            &metadata("A"),
+            &BacktraceSources::default(),
         )
-        .await
+        .unwrap()
+        .manifest_digest;
+        assert_ne!(*base, without_sources, "no backtrace sources");
+    }
+
+    #[test]
+    fn js_and_exec_manifest_digests_are_deterministic() {
+        let js = |source: &str, env: &str| {
+            prepare_js(JsPushSource::Single(source.to_string()), &metadata(env))
+                .unwrap()
+                .manifest_digest
+        };
+        assert_eq!(js("a", "A"), js("a", "A"));
+        assert_ne!(js("a", "A"), js("b", "A"));
+        assert_ne!(js("a", "A"), js("a", "B"));
+        let exec = |script: &str| {
+            prepare_exec(script.to_string(), &metadata("A"))
+                .unwrap()
+                .manifest_digest
+        };
+        assert_eq!(exec("#!/bin/sh"), exec("#!/bin/sh"));
+        assert_ne!(exec("#!/bin/sh"), exec("#!/bin/bash"));
+        assert_ne!(exec("a"), js("a", "A"), "media types differ");
+    }
+
+    #[test]
+    fn unless_same_requires_prefix_and_digest() {
+        let digest = Digest([1; 32]);
+        assert!(UnlessSame::from_str("registry.example/repo:tag").is_err());
+        assert!(UnlessSame::from_str("oci://registry.example/repo:tag").is_err());
+        let parsed =
+            UnlessSame::from_str(&format!("oci://registry.example/repo:tag@{digest}")).unwrap();
+        assert_eq!(parsed.digest, digest);
+        assert_eq!(
+            parsed.original,
+            format!("registry.example/repo:tag@{digest}")
+        );
+    }
+
+    #[test]
+    fn unless_same_probe_requires_same_digest_and_repository() {
+        let digest = Digest([1; 32]);
+        let target = Reference::from_str("registry.example/repo:new").unwrap();
+        let same =
+            UnlessSame::from_str(&format!("oci://registry.example/repo:old@{digest}")).unwrap();
+        let probe = unless_same_probe(&digest, &target, &same).unwrap();
+        assert_eq!(probe.to_string(), format!("registry.example/repo@{digest}"));
+        assert!(unless_same_probe(&Digest([2; 32]), &target, &same).is_none());
+        let other_repo =
+            UnlessSame::from_str(&format!("oci://registry.example/other:old@{digest}")).unwrap();
+        assert!(unless_same_probe(&digest, &target, &other_repo).is_none());
+        let other_registry =
+            UnlessSame::from_str(&format!("oci://other.example/repo:old@{digest}")).unwrap();
+        assert!(unless_same_probe(&digest, &target, &other_registry).is_none());
+    }
+
+    struct Registry {
+        server: MockServer,
+        client: oci_client::Client,
+    }
+
+    impl Registry {
+        async fn start() -> Self {
+            // `main` installs it in the binary; parallel tests may race to install it.
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let server = MockServer::start().await;
+            let client = oci_client::Client::new(oci_client::client::ClientConfig {
+                protocol: oci_client::client::ClientProtocol::Http,
+                use_monolithic_push: true,
+                ..Default::default()
+            });
+            Self { server, client }
+        }
+
+        fn host(&self) -> String {
+            self.server.address().to_string()
+        }
+
+        /// Accepts blob uploads and manifest pushes.
+        async fn accept_pushes(&self) {
+            Mock::given(method("POST"))
+                .and(path("/v2/repo/blobs/uploads/"))
+                .respond_with(ResponseTemplate::new(202).insert_header("Location", "/upload/1"))
+                .mount(&self.server)
+                .await;
+            Mock::given(method("PUT"))
+                .and(path("/upload/1"))
+                .respond_with(ResponseTemplate::new(201).insert_header("Location", "/blob"))
+                .mount(&self.server)
+                .await;
+            Mock::given(method("PUT"))
+                .and(path_regex("^/v2/repo/manifests/"))
+                .respond_with(ResponseTemplate::new(201).insert_header("Location", "/manifest"))
+                .mount(&self.server)
+                .await;
+        }
+
+        async fn manifest_puts(&self) -> Vec<Vec<u8>> {
+            self.server
+                .received_requests()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|req| {
+                    req.method == wiremock::http::Method::PUT
+                        && req.url.path().starts_with("/v2/repo/manifests/")
+                })
+                .map(|req| req.body)
+                .collect()
+        }
+
+        async fn push(
+            &self,
+            image: PreparedImage,
+            unless_same: Option<&UnlessSame>,
+        ) -> anyhow::Result<String> {
+            let target = Reference::from_str(&format!("{}/repo:new", self.host())).unwrap();
+            push_with_client(
+                &self.client,
+                &oci_client::secrets::RegistryAuth::Anonymous,
+                image,
+                &target,
+                unless_same,
+                0,
+            )
+            .await
+        }
+    }
+
+    fn image() -> PreparedImage {
+        prepare_wasm_raw(component(b"a"), &metadata("A"), &sources("fn a")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn push_sends_the_computed_manifest() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let image = image();
+        let digest = image.manifest_digest.clone();
+        let pushed = registry.push(image, None).await.unwrap();
+        assert_eq!(pushed, format!("{}/repo:new@{digest}", registry.host()));
+        let puts = registry.manifest_puts().await;
+        assert_eq!(puts.len(), 1);
+        assert_eq!(Digest(Sha256::digest(&puts[0]).into()), digest);
+    }
+
+    #[tokio::test]
+    async fn unless_same_skips_push_when_manifest_exists() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let digest = image().manifest_digest;
+        Mock::given(method("HEAD"))
+            .and(path(format!("/v2/repo/manifests/{digest}")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Docker-Content-Digest", digest.to_string()),
+            )
+            .mount(&registry.server)
+            .await;
+        let original = format!("{}/repo:old@{digest}", registry.host());
+        let unless_same = UnlessSame::from_str(&format!("oci://{original}")).unwrap();
+        let pushed = registry.push(image(), Some(&unless_same)).await.unwrap();
+        assert_eq!(pushed, original);
+        assert!(registry.manifest_puts().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unless_same_pushes_when_manifest_is_gone() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let digest = image().manifest_digest;
+        Mock::given(path(format!("/v2/repo/manifests/{digest}")))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
+                "errors": [{"code": "MANIFEST_UNKNOWN", "message": "manifest unknown"}]
+            })))
+            .mount(&registry.server)
+            .await;
+        let unless_same =
+            UnlessSame::from_str(&format!("oci://{}/repo:old@{digest}", registry.host())).unwrap();
+        let pushed = registry.push(image(), Some(&unless_same)).await.unwrap();
+        assert_eq!(pushed, format!("{}/repo:new@{digest}", registry.host()));
+        assert_eq!(registry.manifest_puts().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn unless_same_pushes_when_digest_differs() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let unless_same = UnlessSame::from_str(&format!(
+            "oci://{}/repo:old@{}",
+            registry.host(),
+            Digest([1; 32])
+        ))
+        .unwrap();
+        registry.push(image(), Some(&unless_same)).await.unwrap();
+        assert_eq!(registry.manifest_puts().await.len(), 1);
+        let heads = registry
+            .server
+            .received_requests()
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|req| req.method == wiremock::http::Method::HEAD)
+            .count();
+        assert_eq!(heads, 0, "no registry check without a digest match");
+    }
+
+    #[tokio::test]
+    async fn unless_same_fails_on_registry_error() {
+        let registry = Registry::start().await;
+        registry.accept_pushes().await;
+        let digest = image().manifest_digest;
+        Mock::given(path(format!("/v2/repo/manifests/{digest}")))
+            .respond_with(ResponseTemplate::new(500).set_body_string("boom"))
+            .mount(&registry.server)
+            .await;
+        let unless_same =
+            UnlessSame::from_str(&format!("oci://{}/repo:old@{digest}", registry.host())).unwrap();
+        let err = registry
+            .push(image(), Some(&unless_same))
+            .await
+            .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot check whether"),
+            "{err:#}"
+        );
+        assert!(registry.manifest_puts().await.is_empty());
     }
 }

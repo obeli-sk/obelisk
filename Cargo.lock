@@ -4155,6 +4155,7 @@ dependencies = [
  "obelisk-api-types",
  "oci-client",
  "oci-wasm",
+ "olpc-cjson",
  "opentelemetry",
  "opentelemetry-otlp",
  "opentelemetry_sdk",

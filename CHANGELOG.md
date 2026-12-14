@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(cli)* `component push --unless-same <oci://repo:tag@sha256:digest>` skips the push and prints
+  the given reference when the image would have the same manifest digest, is in the same repository
+  and is still in the registry.
+
+### Changed
+
+- *(cli)* `component push` of a WASM component is deterministic: the image config's `created`
+  field is the Unix epoch, so pushing the same component, metadata and backtrace sources again
+  gives the same manifest digest.
+
 ## [0.43.0-rc.26](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.25...v0.43.0-rc.26)
 
 This release candidate raises the app name limit to 40 characters and updates the cloud CLI for

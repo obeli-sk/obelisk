@@ -63,7 +63,17 @@ impl args::Component {
                 deployment,
                 location,
                 backtrace_sources,
-            } => push_component(&component_name, &deployment, &location, backtrace_sources).await,
+                unless_same,
+            } => {
+                push_component(
+                    &component_name,
+                    &deployment,
+                    &location,
+                    backtrace_sources,
+                    unless_same.as_deref(),
+                )
+                .await
+            }
             args::Component::Add {
                 location,
                 component_name,
@@ -310,7 +320,11 @@ async fn push_component(
     deployment_path: &std::path::Path,
     reference: &oci_client::Reference,
     include_backtrace_sources: bool,
+    unless_same: Option<&oci::UnlessSame>,
 ) -> anyhow::Result<()> {
+    if reference.digest().is_some() {
+        bail!("cannot push a digest reference");
+    }
     let validated = crate::config::deployment::load_deployment_validated(deployment_path).await?;
     let deployment_dir = deployment_path
         .canonicalize()
@@ -318,7 +332,7 @@ async fn push_component(
         .parent()
         .context("deployment file must have a parent directory")?
         .to_path_buf();
-    match find_component_for_push(&validated, component_name)? {
+    let image = match find_component_for_push(&validated, component_name)? {
         ComponentPushData::Wasm {
             path,
             metadata,
@@ -339,7 +353,7 @@ async fn push_component(
                     .with_context(|| format!("cannot read backtrace source {source_path:?}"))?;
                 files.insert(key, source);
             }
-            oci::push(path, reference, &metadata, &oci::BacktraceSources { files }).await
+            oci::prepare_wasm(&path, &metadata, &oci::BacktraceSources { files }).await?
         }
         ComponentPushData::Js { source, metadata } => {
             let source = match source {
@@ -359,12 +373,11 @@ async fn push_component(
                     }
                 }
             };
-            oci::push_js(source, reference, &metadata).await
+            oci::prepare_js(source, &metadata)?
         }
-        ComponentPushData::Exec { script, metadata } => {
-            oci::push_exec(script, reference, &metadata).await
-        }
-    }
+        ComponentPushData::Exec { script, metadata } => oci::prepare_exec(script, &metadata)?,
+    };
+    oci::push(image, reference, unless_same).await
 }
 
 async fn add_component_from_oci(
