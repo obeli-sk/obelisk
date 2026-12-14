@@ -134,6 +134,38 @@ fn api_origin(value: &str) -> anyhow::Result<Url> {
 #[error("App name is already taken; choose another name with --app or OBELISK_APP_NAME")]
 struct AppNameTaken;
 
+/// Longest the CLI waits out the cloud's rate limit before reporting the 429.
+const RATE_LIMIT_WAIT: Duration = Duration::from_secs(30);
+
+/// Sends the request, repeating it after `Retry-After` while the cloud answers 429. The app
+/// proxy refuses throttled requests before the provisioner sees them, so repeating is safe.
+async fn send_throttled(
+    request: crate::client::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let mut request = request;
+    let mut waited = Duration::ZERO;
+    loop {
+        let retry = request.try_clone();
+        let response = request.send().await?;
+        let wait = (response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS)
+            .then(|| response.headers().get(header::RETRY_AFTER))
+            .flatten()
+            .and_then(|value| value.to_str().ok()?.trim().parse::<u64>().ok())
+            .map(Duration::from_secs)
+            .filter(|wait| waited + *wait <= RATE_LIMIT_WAIT);
+        let (Some(wait), Some(retry)) = (wait, retry) else {
+            return Ok(response);
+        };
+        crate::client::step(format_args!(
+            "Cloud API rate limit reached; retrying in {} s",
+            wait.as_secs()
+        ));
+        tokio::time::sleep(wait).await;
+        waited += wait;
+        request = retry;
+    }
+}
+
 impl Client {
     fn build(api_url: &str, token: Option<&SecretString>, verbose: bool) -> anyhow::Result<Self> {
         let origin = api_origin(api_url)?;
@@ -227,8 +259,7 @@ impl Client {
             }
             None => {}
         }
-        let response = request
-            .send()
+        let response = send_throttled(request)
             .await
             .map_err(reqwest::Error::without_url)
             .with_context(|| {
@@ -249,10 +280,7 @@ impl Client {
     }
     /// GET that maps 404 to `None`.
     async fn optional(&self, path: &[&str]) -> anyhow::Result<Option<Value>> {
-        let response = self
-            .http
-            .get(self.url(path)?)
-            .send()
+        let response = send_throttled(self.http.get(self.url(path)?))
             .await
             .map_err(reqwest::Error::without_url)?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
@@ -267,10 +295,11 @@ impl Client {
         let Some(id) = command_id.id else {
             return Ok(None);
         };
-        let response = self
-            .http
-            .get(self.url(&["v1", "commands", &id.to_string()])?)
-            .send()
+        let response =
+            send_throttled(
+                self.http
+                    .get(self.url(&["v1", "commands", &id.to_string()])?),
+            )
             .await
             .map_err(reqwest::Error::without_url)
             .with_context(|| {
@@ -451,10 +480,7 @@ impl Client {
         let mut url = self.url(path)?;
         url.query_pairs_mut()
             .append_pair("limit", &limit.to_string());
-        let response = self
-            .http
-            .get(url)
-            .send()
+        let response = send_throttled(self.http.get(url))
             .await
             .map_err(reqwest::Error::without_url)
             .context("Cloud request failed")?;
@@ -475,10 +501,7 @@ impl Client {
             url.query_pairs_mut()
                 .append_pair("after", &after.to_string());
         }
-        let response = self
-            .http
-            .get(url)
-            .send()
+        let response = send_throttled(self.http.get(url))
             .await
             .map_err(reqwest::Error::without_url)
             .context("Cloud request failed")?;
@@ -1778,6 +1801,8 @@ mod tests {
         /// Answers every request with HTTP 400 and this `error` message.
         error_json: Option<&'static str>,
         redirect: bool,
+        /// `Retry-After` seconds of the 429s answered before anything else, in order.
+        throttle: Vec<&'static str>,
         api_url: Option<String>,
         drafts: MockDrafts,
         /// Results of accepted commands by execution ID.
@@ -1931,6 +1956,15 @@ mod tests {
             );
         } else {
             assert!(!headers.contains_key("idempotency-key"));
+        }
+        if !state.throttle.is_empty() {
+            let wait = state.throttle.remove(0);
+            return (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                [("retry-after", wait)],
+                r#"{"error":"Too many API requests; retry later"}"#,
+            )
+                .into_response();
         }
         if state.redirect {
             return (
@@ -2414,6 +2448,27 @@ mod tests {
         );
         task.abort();
         target_task.abort();
+    }
+
+    #[tokio::test]
+    async fn rate_limited_requests_are_repeated_after_retry_after() {
+        let (origin, state, task) = server().await;
+        state.lock().unwrap().throttle = vec!["1", "1"];
+        args(&origin, &["app", "list"]).execute().await.unwrap();
+        assert_eq!(state.lock().unwrap().received.len(), 3);
+        // A wait past the CLI's limit is reported at once.
+        state.lock().unwrap().throttle = vec!["120"];
+        let error = args(&origin, &["app", "list"])
+            .execute()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("Too many API requests") && error.contains("429"),
+            "{error}"
+        );
+        assert_eq!(state.lock().unwrap().received.len(), 4);
+        task.abort();
     }
 
     #[tokio::test]

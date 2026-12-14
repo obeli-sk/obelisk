@@ -221,6 +221,14 @@ impl RequestBuilder {
         }
     }
 
+    /// `None` when the body is a stream.
+    pub(crate) fn try_clone(&self) -> Option<Self> {
+        Some(Self {
+            inner: self.inner.try_clone()?,
+            verbose: self.verbose,
+        })
+    }
+
     pub(crate) async fn send(self) -> Result<reqwest::Response, reqwest::Error> {
         let (client, request) = self.inner.build_split();
         let request = request?;
