@@ -54,6 +54,7 @@ itertools.workspace = true
 jsonwebtoken.workspace = true # Enable rust_crypto features for oci-client's jsonwebtoken dep
 oci-client.workspace = true
 oci-wasm.workspace = true
+olpc-cjson.workspace = true # Canonical JSON matching oci-client manifest pushes
 rand.workspace = true
 regex.workspace = true
 reqwest.workspace = true
@@ -308,6 +309,7 @@ rpassword = "7.5.5"
 libc = "0.2.191"
 oci-client = { version = "0.17.0", default-features = false }
 oci-wasm = { version = "0.6.0", default-features = false } # Dependent on matching oci-client
+olpc-cjson = "0.1.4" # keep in sync with oci-client
 quote = "1"
 rand = "0.9" # postgres-protocol pulls rand 0.10; obelisk stays on 0.9 (0.10 reorganized the Rng traits)
 regex = "1.13"

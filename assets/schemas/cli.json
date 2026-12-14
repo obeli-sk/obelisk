@@ -808,7 +808,7 @@
                 },
                 {
                   "name": "push",
-                  "about": "Push a WASM component to an OCI registry with deployment metadata",
+                  "about": "Push a component to an OCI registry with deployment metadata",
                   "options": [
                     {
                       "name": "--deployment",
@@ -2214,7 +2214,7 @@
         },
         {
           "name": "push",
-          "about": "Push a WASM component to an OCI registry with deployment metadata",
+          "about": "Push a component to an OCI registry with deployment metadata",
           "options": [
             {
               "name": "--deployment",

@@ -961,7 +961,10 @@ pub(crate) enum Component {
         #[arg(long)]
         json: bool,
     },
-    /// Push a WASM component to an OCI registry with deployment metadata.
+    /// Push a component to an OCI registry with deployment metadata.
+    ///
+    /// Prints the pushed reference with its manifest digest as the last stdout line. Pushing the
+    /// same component and metadata again gives the same digest.
     Push {
         /// Component name in the input deployment TOML
         #[arg(required(true))]
