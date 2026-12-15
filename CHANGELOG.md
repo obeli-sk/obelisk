@@ -6,17 +6,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0-rc.27](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.26...v0.43.0-rc.27)
+
+This release candidate makes WASM component pushes deterministic and lets the cloud CLI retry
+rate-limited requests.
+
 ### Added
 
 - *(cli)* `component push --unless-same <oci://repo:tag@sha256:digest>` skips the push and prints
   the given reference when the image would have the same manifest digest, is in the same repository
-  and is still in the registry.
+  and is still in the registry. [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
 
 ### Changed
 
 - *(cli)* `component push` of a WASM component is deterministic: the image config's `created`
   field is the Unix epoch, so pushing the same component, metadata and backtrace sources again
-  gives the same manifest digest.
+  gives the same manifest digest. [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
+- *(cloud)* The CLI retries cloud API requests that return HTTP 429 with a `Retry-After` delay in
+  seconds. It waits up to 30 seconds in total before reporting the rate limit.
+  [#1472](https://github.com/obeli-sk/obelisk/pull/1472)
+
+### Fixed
+
+- *(cli)* When `component push` converts a core WASM module to a component, it uploads the
+  converted component. [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
 
 ## [0.43.0-rc.26](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.25...v0.43.0-rc.26)
 
