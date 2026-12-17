@@ -2733,7 +2733,7 @@ impl RequestHandler {
         request_deadline: tokio::time::Instant,
         mut stream_expired: watch::Receiver<()>,
     ) -> Result<hyper::Response<HyperOutgoingBody>, HandleRequestError> {
-        req.headers_mut().remove(OIDC_CLAIMS_HEADER);
+        strip_reserved_headers(req.headers_mut());
         let webhook_tasks = self.webhook_tasks.clone();
         // Server-wide authentication runs before routing so unauthenticated callers cannot probe routes.
         if let Some(auth) = &self.server_auth
@@ -2857,8 +2857,22 @@ impl RequestHandler {
                         webhook_tasks.track_future(async move {
                             let _wasm_guard = wasm_guard;
                             let clock_fn = store.data().clock_fn.clone_box();
+                            let (reserved_tx, mut reserved_rx) =
+                                tokio::sync::oneshot::channel::<String>();
                             let forward = async move {
                                 let response = guest_receiver.await.ok()?;
+                                if let Ok(response) = &response
+                                    && let Some(reason) = reserved_response_header(
+                                        response.headers().keys().map(hyper::header::HeaderName::as_str),
+                                    )
+                                {
+                                    // Dropping `sender` fails the request with the execution's error.
+                                    let _ = reserved_tx.send(reason.clone());
+                                    return Some(ResponseTrace {
+                                        finished_at: clock_fn.now(),
+                                        status: Err(reason),
+                                    });
+                                }
                                 let status = match &response {
                                     Ok(response) => Ok(response.status().as_u16()),
                                     Err(code) => Err(code.to_string()),
@@ -2876,6 +2890,7 @@ impl RequestHandler {
                                 async {
                                     tokio::select! {
                                         result = call => result,
+                                        Ok(reason) = &mut reserved_rx => Err(wasmtime::format_err!("{reason}")),
                                         Ok(()) = stream_expired.changed() => Ok(()),
                                         _ = server_termination.changed() => Err(wasmtime::format_err!("server shutdown requested")),
                                     }
@@ -2883,6 +2898,11 @@ impl RequestHandler {
                                 forward,
                             )
                             .await;
+                            // The guest may return before the rejected head is seen in the select.
+                            let result = match reserved_rx.try_recv() {
+                                Ok(reason) => Err(wasmtime::format_err!("{reason}")),
+                                Err(_) => result,
+                            };
                             let result = result.inspect_err(|err| {
                                 debug!("Webhook instance finished with error: {err:?}");
                             });
@@ -2937,6 +2957,15 @@ impl RequestHandler {
                                     let response = accessor.with(|store| {
                                         response.into_http(store, async { Ok(()) })
                                     })?;
+                                    if let Some(reason) = reserved_response_header(
+                                        response.headers().keys().map(hyper::header::HeaderName::as_str),
+                                    ) {
+                                        http_response = Some(ResponseTrace {
+                                            finished_at: clock_fn.now(),
+                                            status: Err(reason.clone()),
+                                        });
+                                        return Err(wasmtime::format_err!("{reason}"));
+                                    }
                                     http_response = Some(ResponseTrace {
                                         finished_at: clock_fn.now(),
                                         status: Ok(response.status().as_u16()),
@@ -3276,6 +3305,27 @@ fn native_close_result(
             NativeWebhookFailure::Timeout => "webhook request deadline reached".into(),
         })),
     }
+}
+
+/// Drops client-sent `Obelisk-*` headers so the component only sees the ones Obelisk adds.
+fn strip_reserved_headers(headers: &mut hyper::HeaderMap) {
+    let reserved: Vec<_> = headers
+        .keys()
+        .filter(|name| crate::http_request_policy::is_reserved_header(name.as_str()))
+        .cloned()
+        .collect();
+    for name in reserved {
+        headers.remove(name);
+    }
+}
+
+/// The error recorded when a webhook response sets a header reserved for Obelisk.
+pub(super) fn reserved_response_header<'a>(names: impl Iterator<Item = &'a str>) -> Option<String> {
+    crate::http_request_policy::find_reserved_header(names).map(|header| {
+        format!(
+            "webhook response sets header `{header}`; `Obelisk-*` headers are reserved for Obelisk"
+        )
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -5228,6 +5278,128 @@ pub(crate) mod tests {
                     status: Ok(200),
                     ..
                 })
+            );
+        }
+
+        #[rstest::rstest]
+        #[tokio::test]
+        async fn webhook_js_rejects_reserved_response_header(
+            #[values(WebhookJsRuntime::BoaWasm, WebhookJsRuntime::V8)] runtime: WebhookJsRuntime,
+            #[values(false, true)] streamed: bool,
+        ) {
+            use concepts::storage::{
+                ExecutionListPagination, ExecutionRequest, ListExecutionsFilter,
+                http_client_trace::ResponseTrace,
+            };
+            use wiremock::{
+                Mock, MockServer, ResponseTemplate,
+                matchers::{method, path},
+            };
+            test_utils::set_up();
+            let mock_server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/hello"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+                .mount(&mock_server)
+                .await;
+            let url = mock_server.uri();
+            let body = if streamed {
+                r#"new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode("x")); controller.close(); } })"#
+            } else {
+                r#""x""#
+            };
+            // The fetch makes the execution persistent, so its failure can be read back.
+            let js_source = format!(
+                r#"
+                export default async function handle(request) {{
+                    await (await fetch("{url}/hello")).text();
+                    return new Response({body}, {{ headers: {{ "Obelisk-Execution-Id": "E_forged" }} }});
+                }}
+                "#
+            );
+            let allowed = format!("http://127.0.0.1:{}", mock_server.address().port());
+            let (_server, server_addr, _termination_sender, db_pool, _db_guard, _db_close) =
+                start_js_webhook_server_with_http_and_db(
+                    &js_source, &allowed, None, runtime, None, None, true,
+                )
+                .await;
+            let resp = reqwest::get(format!("http://{server_addr}/"))
+                .await
+                .unwrap();
+            assert_eq!(500, resp.status().as_u16());
+            assert!(resp.headers().get("obelisk-execution-id").is_none());
+
+            let conn = db_pool.external_api_conn().await.unwrap();
+            let executions = conn
+                .list_executions(
+                    ListExecutionsFilter::default(),
+                    ExecutionListPagination::default(),
+                )
+                .await
+                .unwrap();
+            let [execution] = executions.as_slice() else {
+                panic!("expected one webhook execution, got {executions:?}");
+            };
+            let conn = db_pool.connection().await.unwrap();
+            let retval = loop {
+                let exec_log = conn.get(&execution.execution_id).await.unwrap();
+                if let ExecutionRequest::Finished {
+                    retval,
+                    http_response,
+                    ..
+                } = &exec_log.last_event().event
+                {
+                    if runtime == WebhookJsRuntime::BoaWasm {
+                        assert_matches::assert_matches!(
+                            http_response,
+                            Some(ResponseTrace { status: Err(reason), .. })
+                                if reason.contains("obelisk-execution-id")
+                        );
+                    }
+                    break retval.clone();
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            };
+            let concepts::SupportedFunctionReturnValue::ExecutionFailure(failure) = retval else {
+                panic!("expected an execution failure, got {retval:?}");
+            };
+            let reason = failure.reason.unwrap_or_default();
+            assert!(
+                reason.contains("`Obelisk-*` headers are reserved for Obelisk")
+                    && reason.to_lowercase().contains("obelisk-execution-id"),
+                "{reason}"
+            );
+        }
+
+        #[rstest::rstest]
+        #[tokio::test]
+        async fn webhook_js_does_not_see_client_sent_reserved_headers(
+            #[values(WebhookJsRuntime::BoaWasm, WebhookJsRuntime::V8)] runtime: WebhookJsRuntime,
+        ) {
+            test_utils::set_up();
+            let js_source = r#"
+                export default function handle(request) {
+                    const names = [];
+                    request.headers.forEach((_, name) => names.push(name.toLowerCase()));
+                    return new Response(names.sort().join(","));
+                }
+            "#;
+            let (_server, server_addr, _termination_sender) =
+                start_js_webhook_server_with_runtime(js_source, runtime).await;
+            let resp = reqwest::Client::new()
+                .get(format!("http://{server_addr}/"))
+                .header("Obelisk-Oidc-Claims", r#"{"sub":"forged"}"#)
+                .header("OBELISK-Int-Execution-Id", "E_forged")
+                .header("Obelisknet-Actor", "kept")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(200, resp.status().as_u16());
+            let names = resp.text().await.unwrap();
+            assert!(!names.contains("obelisk-"), "{names}");
+            assert!(
+                names.split(',').any(|name| name == "obelisknet-actor"),
+                "{names}"
             );
         }
 

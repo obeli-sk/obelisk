@@ -534,9 +534,15 @@ async fn execute_inner(
         .map_err(|err| NativeWebhookFailure::Execution(err.to_string()))?;
     deno_core::scope!(scope, runtime);
     let local = deno_core::v8::Local::new(scope, value);
-    deno_core::serde_v8::from_v8::<NativeResponse>(scope, local)
-        .map(Some)
-        .map_err(|err| NativeWebhookFailure::Execution(err.to_string()))
+    let response = deno_core::serde_v8::from_v8::<NativeResponse>(scope, local)
+        .map_err(|err| NativeWebhookFailure::Execution(err.to_string()))?;
+    // Checked here, before the execution is closed, so the failure is recorded.
+    if let Some(reason) = super::webhook_trigger::reserved_response_header(
+        response.headers.iter().map(|(name, _)| name.as_str()),
+    ) {
+        return Err(NativeWebhookFailure::Execution(reason));
+    }
+    Ok(Some(response))
 }
 
 fn request_to_json(request: NativeRequest) -> Value {
@@ -568,6 +574,11 @@ fn hyper_response(
     response: NativeResponseHead,
     body: HyperOutgoingBody,
 ) -> Result<Response<HyperOutgoingBody>, String> {
+    if let Some(reason) = super::webhook_trigger::reserved_response_header(
+        response.headers.iter().map(|(name, _)| name.as_str()),
+    ) {
+        return Err(reason);
+    }
     let mut headers = HeaderMap::new();
     for (name, value) in response.headers {
         let name = name

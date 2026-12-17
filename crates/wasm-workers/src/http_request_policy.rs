@@ -12,10 +12,23 @@ use tracing::{debug, trace};
 use wasmtime_wasi_http::p2::bindings::http::types::ErrorCode;
 use worker_common::SecretResolver;
 
-/// Prefix of request headers that Obelisk sets for integrations; components cannot send them.
-pub const INTEGRATION_HEADER_PREFIX: &str = "obelisk-int-";
+/// Prefix of headers only Obelisk may set: components cannot send them in outgoing
+/// requests or webhook responses, and clients cannot send them to webhooks.
+pub const RESERVED_HEADER_PREFIX: &str = "obelisk-";
 /// The caller's execution ID, sent to integration origins.
 pub const EXECUTION_ID_HEADER: &str = "obelisk-int-execution-id";
+
+/// Whether `name` starts with [`RESERVED_HEADER_PREFIX`], case-insensitively.
+#[must_use]
+pub fn is_reserved_header(name: &str) -> bool {
+    name.get(..RESERVED_HEADER_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RESERVED_HEADER_PREFIX))
+}
+
+/// The first header name in `names` that is reserved for Obelisk.
+pub fn find_reserved_header<'a>(mut names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    names.find(|name| is_reserved_header(name))
+}
 
 /// An operator-listed integration origin that receives `Obelisk-Int-*` headers.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -554,7 +567,7 @@ pub enum PolicyError {
     #[error("outgoing HTTP request has no host in URI: {0}")]
     RequestHasNoHost(Uri),
     #[error(
-        "outgoing HTTP request {request_url} sets header `{header}`; `Obelisk-Int-*` headers are reserved for Obelisk"
+        "outgoing HTTP request {request_url} sets header `{header}`; `Obelisk-*` headers are reserved for Obelisk"
     )]
     ReservedHeader { request_url: String, header: String },
     #[error("outgoing HTTP request {request_url} denied by {denied_by}")]
@@ -602,15 +615,15 @@ impl HttpRequestPolicy {
         request: &mut hyper::Request<wasmtime_wasi_http::p2::body::HyperOutgoingBody>,
         execution_id: &ExecutionId,
     ) -> Result<(), PolicyError> {
-        // Header names are lowercase, so the prefix check is case-insensitive.
-        if let Some(header) = request
-            .headers()
-            .keys()
-            .find(|name| name.as_str().starts_with(INTEGRATION_HEADER_PREFIX))
-        {
+        if let Some(header) = find_reserved_header(
+            request
+                .headers()
+                .keys()
+                .map(hyper::header::HeaderName::as_str),
+        ) {
             return Err(PolicyError::ReservedHeader {
                 request_url: request.uri().to_string(),
-                header: header.as_str().to_owned(),
+                header: header.to_owned(),
             });
         }
         let Some((scheme, host, port, path)) = extract_request_target(request.uri()) else {
@@ -1740,14 +1753,36 @@ mod tests {
                 "{err}"
             );
         }
-        // Other `obelisk-` headers are not reserved.
+        // Every `obelisk-` header is reserved, for any destination.
         let mut request = hyper::Request::builder()
             .uri("http://localhost:9195/")
             .header("Obelisk-Trace", "1")
             .body(empty_body())
             .unwrap();
+        let err = policy
+            .apply(&mut request, &concepts::ExecutionId::generate())
+            .unwrap_err();
+        assert!(
+            matches!(&err, PolicyError::ReservedHeader { header, .. } if header == "obelisk-trace"),
+            "{err}"
+        );
+        // The prefix ends with a hyphen: application prefixes such as `obelisknet-` stay usable.
+        let mut request = hyper::Request::builder()
+            .uri("http://localhost:9195/")
+            .header("Obelisknet-Actor", "1")
+            .body(empty_body())
+            .unwrap();
         policy
             .apply(&mut request, &concepts::ExecutionId::generate())
             .unwrap();
+    }
+
+    #[test]
+    fn reserved_header_prefix_is_case_insensitive() {
+        assert!(is_reserved_header("Obelisk-Oidc-Claims"));
+        assert!(is_reserved_header("OBELISK-X"));
+        assert!(!is_reserved_header("obelisknet-actor"));
+        assert!(!is_reserved_header("obelisk"));
+        assert!(!is_reserved_header("x-obelisk-user"));
     }
 }
