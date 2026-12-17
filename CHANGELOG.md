@@ -6,6 +6,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- *(cli)* `obelisk generate new` is renamed to `obelisk generate app`. `generate new` remains as a
+  hidden, deprecated alias that prints a warning.
+
 ## [0.43.0](https://github.com/obeli-sk/obelisk/compare/v0.42.0...v0.43.0)
 
 This release adds the `obelisk cloud` commands for running apps on Obelisk Cloud, makes native V8

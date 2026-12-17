@@ -1,5 +1,5 @@
 use crate::args::shadow::PKG_VERSION;
-use crate::args::{Generate, StarterTemplate};
+use crate::args::{Generate, GenerateApp, StarterTemplate};
 use crate::command::server::{
     PrepareDirsParams, RuntimeConfigAvailability, VerifyParams, create_engines,
     deployment_compile_link, deployment_verify_config, prepare_dirs, server_verify,
@@ -73,8 +73,14 @@ impl Generate {
         secret_registry: Arc<SecretRegistry>,
     ) -> Result<(), anyhow::Error> {
         match self {
-            Generate::New { name, template } => {
-                generate_new(&std::env::current_dir()?, name.as_deref(), template).await
+            Generate::App(GenerateApp { name, template }) => {
+                generate_app(&std::env::current_dir()?, name.as_deref(), template).await
+            }
+            Generate::New(GenerateApp { name, template }) => {
+                eprintln!(
+                    "`obelisk generate new` is deprecated, use `obelisk generate app` instead"
+                );
+                generate_app(&std::env::current_dir()?, name.as_deref(), template).await
             }
             Generate::SecretConfigDigest {
                 deployment,
@@ -318,7 +324,7 @@ impl Generate {
     }
 }
 
-async fn generate_new(
+async fn generate_app(
     directory: &Path,
     name: Option<&str>,
     template: StarterTemplate,
@@ -1315,9 +1321,9 @@ fn has_obelisk_wit_header(content: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        OBELISK_WIT_HEADER, StarterTemplate, add_token_hash, generate_app_config_schema,
-        generate_app_policy_schema, generate_authored_schema, generate_cli_schema,
-        generate_component_metadata_annotation_schema, generate_db_schema, generate_new,
+        OBELISK_WIT_HEADER, StarterTemplate, add_token_hash, generate_app,
+        generate_app_config_schema, generate_app_policy_schema, generate_authored_schema,
+        generate_cli_schema, generate_component_metadata_annotation_schema, generate_db_schema,
         generate_openapi_schema, generate_server_audit_schema, generate_server_config_schema,
         split_config, write_wit_deps,
     };
@@ -1327,11 +1333,11 @@ mod tests {
     use std::path::PathBuf;
 
     #[tokio::test]
-    async fn generate_new_uses_directory_name_and_preserves_existing_files() {
+    async fn generate_app_uses_directory_name_and_preserves_existing_files() {
         let root = tempfile::tempdir().unwrap();
         let directory = root.path().join("my-cool-app");
         std::fs::create_dir(&directory).unwrap();
-        generate_new(&directory, None, StarterTemplate::default())
+        generate_app(&directory, None, StarterTemplate::default())
             .await
             .unwrap();
         let app = std::fs::read_to_string(directory.join("app.toml")).unwrap();
@@ -1348,7 +1354,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            generate_new(&directory, None, StarterTemplate::default())
+            generate_app(&directory, None, StarterTemplate::default())
                 .await
                 .is_err()
         );
@@ -1357,7 +1363,7 @@ mod tests {
             app
         );
 
-        generate_new(root.path(), Some("chosen-app"), StarterTemplate::Minimal)
+        generate_app(root.path(), Some("chosen-app"), StarterTemplate::Minimal)
             .await
             .unwrap();
         let new_directory = root.path().join("chosen-app");
@@ -1371,7 +1377,7 @@ mod tests {
             .unwrap();
         assert!(!root.path().join("app.toml").exists());
         assert!(
-            generate_new(root.path(), Some("chosen-app"), StarterTemplate::Minimal)
+            generate_app(root.path(), Some("chosen-app"), StarterTemplate::Minimal)
                 .await
                 .is_err()
         );
@@ -1384,7 +1390,7 @@ mod tests {
         std::fs::create_dir(&invalid).unwrap();
         std::fs::write(invalid.join("README.md"), "keep me").unwrap();
         assert!(
-            generate_new(&invalid, None, StarterTemplate::default())
+            generate_app(&invalid, None, StarterTemplate::default())
                 .await
                 .is_err()
         );
@@ -1396,7 +1402,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn generate_new_replaces_invalid_app_names_and_keeps_directory_names() {
+    async fn generate_app_replaces_invalid_app_names_and_keeps_directory_names() {
         let root = tempfile::tempdir().unwrap();
         for name in [
             "My Cool_App",
@@ -1410,12 +1416,12 @@ mod tests {
                 let parent = tempfile::tempdir_in(root.path()).unwrap();
                 let directory = parent.path().join(name);
                 if explicit_name {
-                    generate_new(parent.path(), Some(name), StarterTemplate::default())
+                    generate_app(parent.path(), Some(name), StarterTemplate::default())
                         .await
                         .unwrap();
                 } else {
                     std::fs::create_dir(&directory).unwrap();
-                    generate_new(&directory, None, StarterTemplate::default())
+                    generate_app(&directory, None, StarterTemplate::default())
                         .await
                         .unwrap();
                 }
