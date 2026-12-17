@@ -6,6 +6,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- *(http)* **Breaking:** headers starting with `Obelisk-` are reserved for Obelisk. Obelisk
+  removes client-sent `Obelisk-*` headers before a webhook sees the request, so it only sees the
+  ones Obelisk adds, such as `Obelisk-Oidc-Claims`. Outgoing requests that set any `Obelisk-*`
+  header are denied, not only `Obelisk-Int-*`; this includes a webhook forwarding its incoming
+  `Obelisk-Oidc-Claims`. A webhook response that sets an `Obelisk-*` header fails the execution
+  with the header named and returns 500 to the client. Other prefixes, such as `Obelisknet-`,
+  are unaffected.
+
 ## [0.43.0-rc.27](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.26...v0.43.0-rc.27)
 
 This release candidate makes WASM component pushes deterministic and lets the cloud CLI retry
