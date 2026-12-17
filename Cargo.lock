@@ -4194,6 +4194,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "utoipa",
+ "wasmparser 0.263.0",
  "wasmtime",
  "webhook-js-runtime-builder",
  "wiremock",
