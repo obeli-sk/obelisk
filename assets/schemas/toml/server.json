@@ -1197,14 +1197,14 @@
                 "max_age": {
                   "hours": 744
                 },
-                "max_count": 1000
+                "max_count": 0
               },
               "deployments": {
                 "enabled": true,
                 "max_age": {
                   "hours": 744
                 },
-                "max_count": 100
+                "max_count": 20
               },
               "system_events": {
                 "enabled": true,
@@ -1258,14 +1258,14 @@
               "max_age": {
                 "hours": 744
               },
-              "max_count": 1000
+              "max_count": 0
             },
             "deployments": {
               "enabled": true,
               "max_age": {
                 "hours": 744
               },
-              "max_count": 100
+              "max_count": 20
             },
             "system_events": {
               "enabled": true,
@@ -1288,7 +1288,7 @@
             "max_age": {
               "hours": 744
             },
-            "max_count": 1000
+            "max_count": 0
           }
         },
         "deployments": {
@@ -1298,7 +1298,7 @@
             "max_age": {
               "hours": 744
             },
-            "max_count": 100
+            "max_count": 20
           }
         },
         "system_events": {
@@ -1331,7 +1331,7 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "default": 1000
+          "default": 0
         }
       },
       "additionalProperties": false
@@ -1354,7 +1354,7 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "default": 100
+          "default": 20
         }
       },
       "additionalProperties": false

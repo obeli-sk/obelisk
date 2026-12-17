@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are unaffected.
 - *(cli)* `component push` uploads WASM bytes unchanged by default. Pass `--componentize` to
   upload the converted component. Both modes check that core WASM modules can be converted.
+- *(gc)* `maintenance.gc.retention.executions.max_count` defaults to `0`, so finished executions
+  are limited only by `max_age` (31 days).
+- **Breaking:** *(gc)* Automatic deployment retention no longer deletes execution trees. An inactive
+  deployment that still has executions stays until execution retention removes them, and a
+  `maintenance.gc.deployments_in_use` warning is recorded only while an unfinished execution keeps
+  one. `maintenance.gc.retention.deployments.max_count` defaults to `20`. Admin deployment
+  retention with `delete_executions = false` reports deployments held by unfinished executions as
+  `blocked_non_terminal` instead of `blocked_by_execution_reference`.
 
 ## [0.43.0-rc.27](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.26...v0.43.0-rc.27)
 

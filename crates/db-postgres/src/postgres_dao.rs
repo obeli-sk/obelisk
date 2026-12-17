@@ -6317,6 +6317,19 @@ async fn delete_execution_tree_tx(
     Ok(DeleteExecutionTreeResult::Deleted)
 }
 
+async fn deployment_has_non_terminal_root_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    deployment_id: DeploymentId,
+) -> Result<bool, DbErrorWrite> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM t_state WHERE deployment_id = $1 AND is_top_level = TRUE AND tombstoned = FALSE AND state != 'finished')",
+            &[&deployment_id.to_string()],
+        )
+        .await?
+        .get(0))
+}
+
 async fn deployment_execution_roots_tx(
     tx: &tokio_postgres::Transaction<'_>,
     deployment_id: DeploymentId,
@@ -6809,7 +6822,11 @@ impl DbAdmin for PostgresConnection {
             let more_roots = roots.len() > root_limit as usize;
             roots.truncate(root_limit as usize);
             if !roots.is_empty() && !delete_executions {
-                result.blocked_by_execution_reference += 1;
+                if deployment_has_non_terminal_root_tx(&tx, id).await? {
+                    result.blocked_non_terminal += 1;
+                } else {
+                    result.blocked_by_execution_reference += 1;
+                }
             } else {
                 let mut blocked = false;
                 if delete_executions {
