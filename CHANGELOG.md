@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- *(events)* `maintenance.gc.completed` no longer has `deployment_execution_trees_deleted`, which
+  was always `0` now that automatic deployment retention keeps deployments that still have
+  executions.
+
 ### Changed
 
 - *(http)* **Breaking:** headers starting with `Obelisk-` are reserved for Obelisk. Obelisk
