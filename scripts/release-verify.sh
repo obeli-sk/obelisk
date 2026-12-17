@@ -16,7 +16,7 @@ if [ $# -lt 1 ]; then
 fi
 OBELISK=("$@")
 
-"${OBELISK[@]}" generate new --template minimal
+"${OBELISK[@]}" generate app --template minimal
 "${OBELISK[@]}" server verify --app-config app.toml --deployment deployment.toml
 
 "${OBELISK[@]}" server run --app-config app.toml --deployment deployment.toml &

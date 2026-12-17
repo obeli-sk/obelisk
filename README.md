@@ -233,7 +233,7 @@ Manage apps through the Obelisk cloud control plane using `obelisk cloud`.
 
 ```sh
 obelisk cloud auth login
-obelisk generate new
+obelisk generate app
 obelisk cloud app push
 obelisk cloud app status
 obelisk cloud app execution list

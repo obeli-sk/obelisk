@@ -616,15 +616,21 @@ pub(crate) enum StarterTemplate {
     Minimal,
 }
 
+#[derive(Debug, clap::Args)]
+pub(crate) struct GenerateApp {
+    /// New directory; defaults to the current directory. Invalid app names get a random replacement.
+    pub(crate) name: Option<String>,
+    #[arg(long, value_enum, default_value_t)]
+    pub(crate) template: StarterTemplate,
+}
+
 #[derive(Debug, clap::Subcommand)]
 pub(crate) enum Generate {
     /// Create a JS starter app in a new NAME directory, or in the current directory if unnamed.
-    New {
-        /// New directory; defaults to the current directory. Invalid app names get a random replacement.
-        name: Option<String>,
-        #[arg(long, value_enum, default_value_t)]
-        template: StarterTemplate,
-    },
+    App(GenerateApp),
+    /// Deprecated alias for `generate app`.
+    #[command(hide = true)]
+    New(GenerateApp),
     /// Calculate reviewed configuration digests for exec and secret-exposing activities.
     SecretConfigDigest {
         /// Path to the deployment TOML file.
