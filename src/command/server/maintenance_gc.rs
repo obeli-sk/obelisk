@@ -144,7 +144,6 @@ struct CategoryStats {
 struct SweepStats {
     execution_retention: CategoryStats,
     deployment_retention: CategoryStats,
-    deployment_execution_trees: u64,
     system_event_retention: CategoryStats,
     execution_gc: CategoryStats,
     execution_gc_locked_trees: u64,
@@ -165,7 +164,6 @@ impl SweepStats {
             execution_trees_deleted = self.execution_retention.affected,
             execution_retention_active = ?self.execution_retention.active,
             deployments_deleted = self.deployment_retention.affected,
-            deployment_execution_trees_deleted = self.deployment_execution_trees,
             deployment_retention_active = ?self.deployment_retention.active,
             system_events_deleted = self.system_event_retention.affected,
             system_event_retention_active = ?self.system_event_retention.active,
@@ -188,7 +186,6 @@ impl SweepStats {
         self.execution_retention
             .affected
             .saturating_add(self.deployment_retention.affected)
-            .saturating_add(self.deployment_execution_trees)
             .saturating_add(self.system_event_retention.affected)
             .saturating_add(self.execution_gc.affected)
             .saturating_add(self.cas_gc.affected)
@@ -212,7 +209,6 @@ impl SweepStats {
             "total_ms": duration_millis(total),
             "execution_retention": category_details(self.execution_retention),
             "deployment_retention": category_details(self.deployment_retention),
-            "deployment_execution_trees_deleted": self.deployment_execution_trees,
             "system_event_retention": category_details(self.system_event_retention),
             "space_reclamation": category_details(self.space_reclamation),
             "execution_gc": category_details(self.execution_gc),
@@ -440,10 +436,7 @@ where
                 })?;
                 stats.deployment_retention.active += started.elapsed();
                 stats.deployment_retention.affected += result.deleted_deployments;
-                stats.deployment_execution_trees += result.deleted_execution_trees;
-                let work = result
-                    .deleted_deployments
-                    .saturating_add(result.deleted_execution_trees);
+                let work = result.deleted_deployments;
                 blocked_non_terminal += result.blocked_non_terminal;
                 blocked_by_execution_reference += result.blocked_by_execution_reference;
                 delay_after_work(
@@ -915,7 +908,6 @@ mod tests {
         let stats = run_sweep(&db_pool, sweep_config(), &mut warned, || async { Ok(None) })
             .await
             .unwrap_or_else(|failure| panic!("{}", failure.source));
-        assert_eq!(stats.deployment_execution_trees, 0);
         assert_eq!(stats.deployment_retention.affected, 0);
         assert!(!warned, "finished executions are not a reason to warn");
         assert!(deployment_exists().await);
