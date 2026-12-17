@@ -431,7 +431,7 @@ where
                     db_pool
                         .admin_conn()
                         .await?
-                        .retain_deployments(policy, config.batch_size, true, false, false, cursor)
+                        .retain_deployments(policy, config.batch_size, false, false, false, cursor)
                         .await
                 }
                 .await
@@ -459,7 +459,9 @@ where
                 }
             }
         }
-        let blocked = blocked_non_terminal > 0 || blocked_by_execution_reference > 0 || stuck;
+        // Finished executions keep their deployment until execution retention removes them;
+        // only unfinished ones hold a deployment indefinitely.
+        let blocked = blocked_non_terminal > 0 || stuck;
         if blocked && !*deployment_retention_warned {
             warn!(
                 blocked_non_terminal,
@@ -891,7 +893,7 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn deployment_gc_execution_batches_count_as_progress(
+    async fn deployment_gc_keeps_deployments_until_execution_retention(
         #[values(Database::Sqlite, Database::Postgres)] database: Database,
     ) {
         test_utils::set_up();
@@ -899,22 +901,7 @@ mod tests {
         let deployment = insert_deployment(db_pool.as_ref(), 1).await;
         create_execution(db_pool.as_ref(), deployment, true).await;
         create_execution(db_pool.as_ref(), deployment, true).await;
-        let mut warned = false;
-        let stats = run_sweep(&db_pool, sweep_config(), &mut warned, || async {
-            Ok(Some(
-                db_pool
-                    .cas_gc_conn()
-                    .await?
-                    .gc_cas(false, 1, jiff::Timestamp::now())
-                    .await?,
-            ))
-        })
-        .await
-        .unwrap_or_else(|failure| panic!("{}", failure.source));
-        assert_eq!(stats.deployment_execution_trees, 2);
-        assert_eq!(stats.deployment_retention.affected, 1);
-        assert!(!warned);
-        assert!(
+        let deployment_exists = || async {
             db_pool
                 .external_api_conn()
                 .await
@@ -922,8 +909,31 @@ mod tests {
                 .get_deployment(deployment)
                 .await
                 .unwrap()
-                .is_none()
-        );
+                .is_some()
+        };
+        let mut warned = false;
+        let stats = run_sweep(&db_pool, sweep_config(), &mut warned, || async { Ok(None) })
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.source));
+        assert_eq!(stats.deployment_execution_trees, 0);
+        assert_eq!(stats.deployment_retention.affected, 0);
+        assert!(!warned, "finished executions are not a reason to warn");
+        assert!(deployment_exists().await);
+
+        let config = ValidatedConfig {
+            executions: Some(Retention {
+                max_age: Duration::from_nanos(1),
+                max_count: None,
+            }),
+            ..sweep_config()
+        };
+        let stats = run_sweep(&db_pool, config, &mut warned, || async { Ok(None) })
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.source));
+        assert_eq!(stats.execution_retention.affected, 2);
+        assert_eq!(stats.deployment_retention.affected, 1);
+        assert!(!warned);
+        assert!(!deployment_exists().await);
         db_close.close().await;
     }
 

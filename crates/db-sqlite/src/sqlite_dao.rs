@@ -6312,6 +6312,18 @@ impl SqlitePool {
             .collect()
     }
 
+    fn deployment_has_non_terminal_root_tx(
+        tx: &Transaction<'_>,
+        deployment_id: DeploymentId,
+    ) -> Result<bool, RusqliteError> {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM t_state WHERE deployment_id = ?1 AND is_top_level = TRUE AND tombstoned = FALSE AND state != 'finished')",
+            [deployment_id.to_string()],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(RusqliteError::from)
+    }
+
     fn delete_deployment_tx(
         tx: &Transaction<'_>,
         deployment_id: DeploymentId,
@@ -6854,7 +6866,11 @@ impl DbAdmin for SqlitePool {
                     let more_roots = roots.len() > root_limit as usize;
                     roots.truncate(root_limit as usize);
                     if !roots.is_empty() && !delete_executions {
-                        result.blocked_by_execution_reference += 1;
+                        if Self::deployment_has_non_terminal_root_tx(tx, id)? {
+                            result.blocked_non_terminal += 1;
+                        } else {
+                            result.blocked_by_execution_reference += 1;
+                        }
                     } else {
                         let mut blocked = false;
                         if delete_executions {

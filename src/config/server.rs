@@ -1938,7 +1938,7 @@ const fn default_execution_retention_max_count() -> u32 {
 }
 
 const fn default_deployment_retention_max_count() -> u32 {
-    100
+    20
 }
 
 // HTTP server declarations (referenced by ServerConfigToml)
@@ -2753,7 +2753,7 @@ mod tests {
                 assert!(matches!(max_age, DurationConfig::Hours(744)));
             }
             assert_eq!(retention.executions.max_count, 0);
-            assert_eq!(retention.deployments.max_count, 100);
+            assert_eq!(retention.deployments.max_count, 20);
         }
 
         #[test]

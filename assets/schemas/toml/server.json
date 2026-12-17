@@ -1204,7 +1204,7 @@
                 "max_age": {
                   "hours": 744
                 },
-                "max_count": 100
+                "max_count": 20
               },
               "system_events": {
                 "enabled": true,
@@ -1265,7 +1265,7 @@
               "max_age": {
                 "hours": 744
               },
-              "max_count": 100
+              "max_count": 20
             },
             "system_events": {
               "enabled": true,
@@ -1298,7 +1298,7 @@
             "max_age": {
               "hours": 744
             },
-            "max_count": 100
+            "max_count": 20
           }
         },
         "system_events": {
@@ -1354,7 +1354,7 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "default": 100
+          "default": 20
         }
       },
       "additionalProperties": false

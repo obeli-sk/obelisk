@@ -160,10 +160,10 @@
 # max_count = 0
 # [maintenance.gc.retention.deployments]
 ## Active, enqueued and the most recently deactivated deployments are excluded.
-## Deleting a deployment also deletes the finished executions created under it.
+## Deployments that still have executions are kept until execution retention removes them.
 # enabled = true
 # max_age.hours = 744
-# max_count = 100
+# max_count = 20
 # [maintenance.gc.retention.system_events]
 # enabled = true
 # max_age.hours = 744
