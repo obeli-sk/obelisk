@@ -2823,7 +2823,7 @@
       "about": "Generate configuration files and WIT artifacts",
       "subcommands": [
         {
-          "name": "new",
+          "name": "app",
           "about": "Create a JS starter app in a new NAME directory, or in the current directory if unnamed",
           "options": [
             {
