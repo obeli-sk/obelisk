@@ -1197,7 +1197,7 @@
                 "max_age": {
                   "hours": 744
                 },
-                "max_count": 1000
+                "max_count": 0
               },
               "deployments": {
                 "enabled": true,
@@ -1258,7 +1258,7 @@
               "max_age": {
                 "hours": 744
               },
-              "max_count": 1000
+              "max_count": 0
             },
             "deployments": {
               "enabled": true,
@@ -1288,7 +1288,7 @@
             "max_age": {
               "hours": 744
             },
-            "max_count": 1000
+            "max_count": 0
           }
         },
         "deployments": {
@@ -1331,7 +1331,7 @@
           "type": "integer",
           "format": "uint32",
           "minimum": 0,
-          "default": 1000
+          "default": 0
         }
       },
       "additionalProperties": false

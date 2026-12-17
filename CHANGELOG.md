@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are unaffected.
 - *(cli)* `component push` uploads WASM bytes unchanged by default. Pass `--componentize` to
   upload the converted component. Both modes check that core WASM modules can be converted.
+- *(gc)* `maintenance.gc.retention.executions.max_count` defaults to `0`, so finished executions
+  are limited only by `max_age` (31 days). Deployment retention still deletes the finished
+  executions created under each inactive deployment it removes.
 
 ## [0.43.0-rc.27](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.26...v0.43.0-rc.27)
 

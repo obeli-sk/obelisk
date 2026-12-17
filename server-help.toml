@@ -157,9 +157,10 @@
 ## Unfinished executions and active cron trackers are excluded.
 # enabled = true
 # max_age.hours = 744
-# max_count = 1000
+# max_count = 0
 # [maintenance.gc.retention.deployments]
 ## Active, enqueued and the most recently deactivated deployments are excluded.
+## Deleting a deployment also deletes the finished executions created under it.
 # enabled = true
 # max_age.hours = 744
 # max_count = 100
