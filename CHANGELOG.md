@@ -6,190 +6,203 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.43.0](https://github.com/obeli-sk/obelisk/compare/v0.42.0...v0.43.0)
+
+This release adds the `obelisk cloud` commands for running apps on Obelisk Cloud, makes native V8
+the default JavaScript engine, and removes the deprecated gRPC API. HTTP servers are closed by
+default and API authentication is mandatory. SQLite gains group fsync, now the default, and
+synchronous Litestream replication, and PostgreSQL gains verified TLS. Operators gain idle
+reporting for platforms that suspend servers, a health listener, count-based retention, execution
+repair and guarded deployment switches. Webhooks stream response bodies, outbound HTTP connections
+are pooled, and the REST API gains follow streams.
+
+Review the breaking changes below before upgrading from 0.42. The experimental VM activities are
+removed, `app.toml` must set `app_name`, webhook endpoints must name their `http_server`, an
+`http_server` without credentials must be listed in `public_http_servers`, and API clients calling
+`PUT /v1/deployments/{id}/switch` must send `If-Match`. Crons skip overlapping ticks, and
+automatic deployment retention keeps the newest 20 inactive deployments and no longer deletes
+their executions.
+
 ### Removed
 
+- **Breaking:** *(api)* The deprecated gRPC and gRPC-web API and `proto/obelisk.proto` are removed.
+  Use the REST API on the same `api.listening_addr`. OTLP trace export over gRPC is unaffected.
+  [#1184](https://github.com/obeli-sk/obelisk/pull/1184)
+- **Breaking:** *(server)* Removed `server run --no-auth` and its `--allow-unauthenticated-api`
+  alias: API authentication is always required. `--dev` prints the startup token and lets the
+  `internal` HTTP server start without configured credentials.
+  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
+  [#1318](https://github.com/obeli-sk/obelisk/pull/1318)
+- **Breaking:** *(activity-vm)* Removed the experimental `[[activity_vm]]` components and their
+  Bochs, QEMU and Firecracker backends. Remove VM components from deployments and
+  `[limits.activities.vm_bochs]` from server configuration.
+  [#1338](https://github.com/obeli-sk/obelisk/pull/1338)
+- **Breaking:** *(api)* Removed structured REST `text/plain` representations earlier than the
+  previously announced after-0.43 timeline. Use JSON for resources and actions. WIT, source
+  files, IDs, scalar app-config digests, execution-log streams, and SSE remain supported.
+  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
+- **Breaking:** *(api)* System-event retention requests must explicitly supply `dry_run`.
+  Omitting it is rejected without deleting events.
+  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
+- **Breaking:** *(webhook-js)* Removed automatic `__OBELISK_JS_SOURCE__` and
+  `__OBELISK_JS_FILE_NAME__` environment variables from Boa and V8 webhooks.
+  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
+- **Breaking:** *(auth)* Removed the `OBELISK__API__TOKEN` fallback. Use `OBELISK_API_TOKEN`,
+  `--api-token`, or server `api.token_hashes`.
+  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
+- **Breaking:** *(cli)* Removed compatibility defaults for replay measurements and public
+  environment classifications in responses from servers older than 0.42.
+  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
+- **Breaking:** *(cli)* Removed `obelisk execution get`, the alias for `execution status`.
+  Use `execution status` for the current state or `execution result` for the final result.
+  [#1309](https://github.com/obeli-sk/obelisk/pull/1309)
+- *(docker)* The `ubuntu-litestream` and `ubuntu-litestream-embedded` image variants are no
+  longer published. [#1249](https://github.com/obeli-sk/obelisk/pull/1249)
 - *(events)* `maintenance.gc.completed` no longer has `deployment_execution_trees_deleted`, which
   was always `0` now that automatic deployment retention keeps deployments that still have
-  executions.
-
-### Changed
-
-- *(http)* **Breaking:** headers starting with `Obelisk-` are reserved for Obelisk. Obelisk
-  removes client-sent `Obelisk-*` headers before a webhook sees the request, so it only sees the
-  ones Obelisk adds, such as `Obelisk-Oidc-Claims`. Outgoing requests that set any `Obelisk-*`
-  header are denied, not only `Obelisk-Int-*`; this includes a webhook forwarding its incoming
-  `Obelisk-Oidc-Claims`. A webhook response that sets an `Obelisk-*` header fails the execution
-  with the header named and returns 500 to the client. Other prefixes, such as `Obelisknet-`,
-  are unaffected.
-- *(cli)* `component push` uploads WASM bytes unchanged by default. Pass `--componentize` to
-  upload the converted component. Both modes check that core WASM modules can be converted.
-- *(gc)* `maintenance.gc.retention.executions.max_count` defaults to `0`, so finished executions
-  are limited only by `max_age` (31 days).
-- **Breaking:** *(gc)* Automatic deployment retention no longer deletes execution trees. An inactive
-  deployment that still has executions stays until execution retention removes them, and a
-  `maintenance.gc.deployments_in_use` warning is recorded only while an unfinished execution keeps
-  one. `maintenance.gc.retention.deployments.max_count` defaults to `20`. Admin deployment
-  retention with `delete_executions = false` reports deployments held by unfinished executions as
-  `blocked_non_terminal` instead of `blocked_by_execution_reference`.
-
-## [0.43.0-rc.27](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.26...v0.43.0-rc.27)
-
-This release candidate makes WASM component pushes deterministic and lets the cloud CLI retry
-rate-limited requests.
+  executions. [#1477](https://github.com/obeli-sk/obelisk/pull/1477)
 
 ### Added
 
-- *(cli)* `component push --unless-same <oci://repo:tag@sha256:digest>` skips the push and prints
-  the given reference when the image would have the same manifest digest, is in the same repository
-  and is still in the registry. [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
-
-### Changed
-
-- *(cli)* `component push` of a WASM component is deterministic: the image config's `created`
-  field is the Unix epoch, so pushing the same component, metadata and backtrace sources again
-  gives the same manifest digest. [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
-- *(cloud)* The CLI retries cloud API requests that return HTTP 429 with a `Retry-After` delay in
-  seconds. It waits up to 30 seconds in total before reporting the rate limit.
-  [#1472](https://github.com/obeli-sk/obelisk/pull/1472)
-
-### Fixed
-
-- *(cli)* When `component push` converts a core WASM module to a component, it uploads the
-  converted component. [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
-
-## [0.43.0-rc.26](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.25...v0.43.0-rc.26)
-
-This release candidate raises the app name limit to 40 characters and updates the cloud CLI for
-ObeliskNet's RFC 3339 timestamps.
-
-### Changed
-
-- *(config, cloud)* App names can be up to 40 characters long. The limit was 25 for local servers
-  and 20 for cloud apps. [#1464](https://github.com/obeli-sk/obelisk/pull/1464)
-- **Breaking (RC):** *(cloud)* The CLI reads ObeliskNet timestamps as RFC 3339 strings and sends
-  token expiry in the same format. Scripts consuming `cloud` JSON output must parse timestamps as
-  strings instead of Unix integers. [#1467](https://github.com/obeli-sk/obelisk/pull/1467)
-
-## [0.43.0-rc.25](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.24...v0.43.0-rc.25)
-
-This release candidate exposes the running deployment's content digest in the REST API.
-
-### Added
-
-- *(api)* `GET /v1/info` includes `deployment_digest` alongside `deployment_id`, so clients can
-  identify the running deployment by its content. [#1461](https://github.com/obeli-sk/obelisk/pull/1461)
-
-## [0.43.0-rc.24](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.23...v0.43.0-rc.24)
-
-This release candidate fixes V8 on the aarch64 release binaries (macOS on Apple silicon and
-aarch64 Linux), which crashed on the first JavaScript execution.
-
-### Fixed
-
-- *(JS)* The aarch64 release binaries no longer crash with a segmentation fault when creating the
-  first V8 isolate. The V8 startup snapshot was created on the x86_64 build host; it is now
-  created once per process at runtime. This affected every 0.43 release candidate, where V8 is
-  the default, and 0.42.0 with `OBELISK_JS_RUNTIME=v8`.
-  [#1456](https://github.com/obeli-sk/obelisk/pull/1456)
-
-## [0.43.0-rc.23](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.22...v0.43.0-rc.23)
-
-This release candidate lets cloud integration settings reference files next to app.toml, such as
-SQL migrations, and `cloud app db pull` also restores the app's SQL integration database. Cloud
-commands that create an app or edit a secret now show why the server refused them.
-
-### Added
-
-- *(cloud)* A `cloud.integrations` setting shaped `{ dir = "..." }` or `{ file = "..." }`
-  references files next to app.toml: relative paths without `..`, at most 1 MiB in total.
-  `cloud app push` and `cloud app stage` send them along with app.toml, `cloud app status`
-  includes them when comparing with the staged configuration, and `cloud app pull` writes the
-  applied files back.
-  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
-- *(cloud)* `cloud app db pull` also restores the SQL integration's database (`app.sqlite`) when
-  the app has one; `--obelisk` or `--sql` restores only one of them.
-  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
-
-### Changed
-
-- **Breaking (RC):** *(cloud)* `cloud app pull --db` is removed; run `cloud app db pull`.
-  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
-- **Breaking (RC):** *(cloud)* `cloud app stage` refuses to stage a deployment manifest without
-  its app config, so a deployment is never staged without the configuration it was written
-  against. [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
-
-### Fixed
-
-- *(cloud)* When creating an app (`cloud app push` of a missing app) or editing a secret fails,
-  the server's error message is shown instead of a bare HTTP status. A message echoing one of the
-  request's secrets is replaced by a generic one.
-  [#1450](https://github.com/obeli-sk/obelisk/pull/1450)
-- *(cli)* Files written by `app pull`, `deployment pull` and `cloud app pull` are flushed before
-  the command continues, so they no longer read as empty right afterwards.
-  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
-
-## [0.43.0-rc.22](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.21...v0.43.0-rc.22)
-
-This release candidate makes group fsync the SQLite default, lets `cloud token new` create
-read-only or write tokens with selected account permissions, and lets `OBELISK_APP_NAME` override
-the app name when running a server locally.
-
-### Added
-
-- *(cloud)* `cloud token new --access read|write|full` sets the token's access to the apps in
-  scope, and `--allow` takes a comma-separated list of account permissions (`create-apps`,
-  `delete-apps`, `manage-tokens`, `llm-settings`, `account-read`). By default a token has full
-  access, with every account permission when account-wide and none when restricted with
-  `--scope`. Token output shows the access and permissions.
+- *(cloud)* `obelisk cloud` manages apps on Obelisk Cloud. `cloud auth login` logs in through a
+  browser by pasting a code and saves the account in a private credentials file, under an alias
+  with `--account`; `--default` makes it the default. `cloud auth status`, `switch` and `logout`
+  manage the saved accounts, and `--account` (`OBELISK_CLOUD_ACCOUNT`) selects one per command.
+  A bearer token in `--api-token` (`OBELISK_CLOUD_API_TOKEN`) targets `https://cloud.obeli.sk/api`;
+  a custom deployment also sets `OBELISK_CLOUD_API_URL` and `OBELISK_CLOUD_APPS_DOMAIN`.
+  [#1128](https://github.com/obeli-sk/obelisk/pull/1128)
+  [#1306](https://github.com/obeli-sk/obelisk/pull/1306)
+  [#1321](https://github.com/obeli-sk/obelisk/pull/1321)
+  [#1323](https://github.com/obeli-sk/obelisk/pull/1323)
+  [#1328](https://github.com/obeli-sk/obelisk/pull/1328)
+  [#1337](https://github.com/obeli-sk/obelisk/pull/1337)
+- *(cloud)* `cloud token new`, `list`, `get` and `revoke` manage cloud bearer tokens. `new` saves
+  the server-issued token to a private file (`-o` / `--output`, `--force` to replace it). A token
+  is account-wide, including future apps, unless restricted with `--scope`; `--access
+  read|write|full` sets its access to the apps in scope and `--allow` its account permissions
+  (`create-apps`, `delete-apps`, `manage-tokens`, `llm-settings`, `account-read`). It inherits the
+  current token's expiry unless `--expires-at` is set. Token names are unique per account until
+  revoked, and `list` hides revoked tokens unless `--show-revoked` is set.
+  [#1154](https://github.com/obeli-sk/obelisk/pull/1154)
+  [#1157](https://github.com/obeli-sk/obelisk/pull/1157)
+  [#1181](https://github.com/obeli-sk/obelisk/pull/1181)
+  [#1426](https://github.com/obeli-sk/obelisk/pull/1426)
   [#1447](https://github.com/obeli-sk/obelisk/pull/1447)
-
-### Changed
-
-- **Breaking:** *(sqlite)* `database.sqlite.fsync` defaults to `group`: commits share one WAL
-  fsync, which runs before anything is revealed outside of the server. A power loss or OS crash
-  can roll back only commits that were not revealed, though log lines, traces and metrics may
-  already mention them. Configurations setting `pragma.synchronous` must now add
-  `fsync = "commit"`. [#1437](https://github.com/obeli-sk/obelisk/pull/1437)
-- **Breaking:** *(cli)* `obelisk generate app-name` only prints the name. Pass
-  `--update-app-config [PATH]` (default `./app.toml`) to also set `app_name`; `--app-config` and
-  `--print-only` are removed. [#1444](https://github.com/obeli-sk/obelisk/pull/1444)
-- *(server)* `OBELISK_APP_NAME` overrides the `app_name` of app.toml in `server run` and
-  `server verify` instead of failing on a mismatch, as in `cloud app` commands. The file is not
-  modified. [#1440](https://github.com/obeli-sk/obelisk/pull/1440)
-- *(server)* Startup errors explain missing configuration: an `http-server-url` naming an
-  http_server absent from server.toml says to add the table and pass `--server-config`, and an
-  `[[outbound_http.allowed_host]]` rule whose environment variable is missing names the rule and
-  the cloud integration that supplies the variable in the cloud.
-  [#1438](https://github.com/obeli-sk/obelisk/pull/1438)
-  [#1441](https://github.com/obeli-sk/obelisk/pull/1441)
-- *(server)* TLS uses the aws-lc-rs crypto provider instead of ring, preferring the post-quantum
-  X25519MLKEM768 key exchange; this covers outbound HTTP, OTLP export and OIDC token
-  verification. [#1446](https://github.com/obeli-sk/obelisk/pull/1446)
-- *(build)* Cross builds use zig 0.17 and cargo-zigbuild 0.24.1; Rust dependencies are updated.
-  [#1443](https://github.com/obeli-sk/obelisk/pull/1443)
-  [#1446](https://github.com/obeli-sk/obelisk/pull/1446)
-
-### Fixed
-
-- *(cli)* Corrected inaccurate and missing `--help` text.
-  [#1445](https://github.com/obeli-sk/obelisk/pull/1445)
-
-## [0.43.0-rc.21](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.20...v0.43.0-rc.21)
-
-This release candidate can repair a workflow whose history no longer matches its code, filters
-executions left behind by a redeploy, and guarantees that webhook executions finish even after a
-client disconnect or a server crash. Integrations receive the calling execution's ID, `cloud
-status` and `cloud events` report on the account, and `cloud app new` only creates a bare app.
-
-### Added
-
+- *(cloud)* `cloud app push` publishes the local project: it creates a missing app with its
+  app.toml and values in one request, uploads and submits `./deployment.toml`, stages everything in
+  a temporary draft and applies it. `cloud app new` creates a bare app and fails when the name
+  exists. `cloud app stage` stages app.toml, `--env` and `--secret` values and a deployment
+  (`-d/--deployment`: an existing ID or a manifest, by default `./deployment.toml`) in a named
+  draft (`--draft`, default `default`) without applying; `unstage` discards it and `apply` applies
+  it, activating its staged deployment, else keeping the active one. Drafts are guarded with
+  `If-Match`, so a draft discarded and reopened by someone else is refused. Missing required values
+  fail in the client unless `--fill` or `--fill-non-interactive` supplies them. `enable`, `disable`
+  and `delete` manage the app's lifecycle, and `--command-id` makes a retried command report the
+  result of the accepted one.
+  [#1152](https://github.com/obeli-sk/obelisk/pull/1152)
+  [#1159](https://github.com/obeli-sk/obelisk/pull/1159)
+  [#1182](https://github.com/obeli-sk/obelisk/pull/1182)
+  [#1213](https://github.com/obeli-sk/obelisk/pull/1213)
+  [#1353](https://github.com/obeli-sk/obelisk/pull/1353)
+  [#1357](https://github.com/obeli-sk/obelisk/pull/1357)
+  [#1359](https://github.com/obeli-sk/obelisk/pull/1359)
+  [#1362](https://github.com/obeli-sk/obelisk/pull/1362)
+  [#1366](https://github.com/obeli-sk/obelisk/pull/1366)
+  [#1371](https://github.com/obeli-sk/obelisk/pull/1371)
+  [#1372](https://github.com/obeli-sk/obelisk/pull/1372)
+  [#1384](https://github.com/obeli-sk/obelisk/pull/1384)
+  [#1417](https://github.com/obeli-sk/obelisk/pull/1417)
+  [#1428](https://github.com/obeli-sk/obelisk/pull/1428)
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+- *(cloud)* `cloud app status` shows the app's state, endpoints, VM and API health, reconciliation
+  attempts, drafts, and the staged and applied configuration revisions compared with the local
+  app.toml. `cloud app events` lists lifecycle and Machine events and `cloud app logs` the
+  Machines' logs (`-n`, `--since`). `cloud status` shows the account's plan, holds, allowances and
+  apps, and `cloud events` lists account events.
+  [#1196](https://github.com/obeli-sk/obelisk/pull/1196)
+  [#1305](https://github.com/obeli-sk/obelisk/pull/1305)
+  [#1308](https://github.com/obeli-sk/obelisk/pull/1308)
+  [#1317](https://github.com/obeli-sk/obelisk/pull/1317)
+  [#1361](https://github.com/obeli-sk/obelisk/pull/1361)
+  [#1401](https://github.com/obeli-sk/obelisk/pull/1401)
+  [#1403](https://github.com/obeli-sk/obelisk/pull/1403)
+  [#1416](https://github.com/obeli-sk/obelisk/pull/1416)
+  [#1429](https://github.com/obeli-sk/obelisk/pull/1429)
+- *(cloud)* `cloud app pull` writes the running app.toml, its integration files, the active
+  deployment and its source files. `cloud app db pull` restores the app's database, and the SQL
+  integration's database when the app has one, from their Litestream replicas with `litestream
+  restore` (0.5.18 or newer), by default into the directory a local `obelisk server run` uses.
+  [#1283](https://github.com/obeli-sk/obelisk/pull/1283)
+  [#1399](https://github.com/obeli-sk/obelisk/pull/1399)
+  [#1404](https://github.com/obeli-sk/obelisk/pull/1404)
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+- *(cloud)* `cloud app env` and `cloud app secrets` list, set and unset values in a draft.
+  `cloud app deployment`, `execution`, `component` and `admin` connect directly to the app's API;
+  cloud apps activate deployments only through `stage` and `apply` or `push`.
+  [#1128](https://github.com/obeli-sk/obelisk/pull/1128)
+  [#1154](https://github.com/obeli-sk/obelisk/pull/1154)
+  [#1315](https://github.com/obeli-sk/obelisk/pull/1315)
+  [#1389](https://github.com/obeli-sk/obelisk/pull/1389)
+- *(cloud)* Each `cloud app` subcommand takes `--app` (`OBELISK_APP_NAME`), which overrides the
+  `app_name` of `./app.toml` without modifying the file. Cloud app names are DNS labels, unique in
+  each cloud, without double hyphens; names starting with `system-` or `integrations-` are
+  reserved. App endpoints (`<app>`, `api--<app>`, `webui--<app>` and `internal--<app>` under the
+  apps domain) are derived locally.
+  [#1175](https://github.com/obeli-sk/obelisk/pull/1175)
+  [#1198](https://github.com/obeli-sk/obelisk/pull/1198)
+  [#1342](https://github.com/obeli-sk/obelisk/pull/1342)
+  [#1418](https://github.com/obeli-sk/obelisk/pull/1418)
+- *(cloud)* `cloud` commands print concise results on stderr; `--json` prints the control-plane
+  responses as received and is unstable, and `--verbose` adds HTTP requests and step timings. The
+  CLI retries requests rate-limited with `Retry-After` for up to 30 seconds, and shows the
+  server's error message when creating an app or editing a secret fails.
+  [#1154](https://github.com/obeli-sk/obelisk/pull/1154)
+  [#1215](https://github.com/obeli-sk/obelisk/pull/1215)
+  [#1435](https://github.com/obeli-sk/obelisk/pull/1435)
+  [#1450](https://github.com/obeli-sk/obelisk/pull/1450)
+  [#1472](https://github.com/obeli-sk/obelisk/pull/1472)
+- *(config)* `[cloud]` in `app.toml` configures cloud apps: `memory.mib` sets the VM memory, and
+  `[cloud.integrations]` binds cloud-provided values to environment-backed `[public_env]`
+  declarations, which must be set explicitly for local runs. Obelisk reads only an integration's
+  `env`; its other settings are validated by the cloud, and `{ dir = "..." }` or
+  `{ file = "..." }` settings reference files next to app.toml (at most 1 MiB in total).
+  [#1158](https://github.com/obeli-sk/obelisk/pull/1158)
+  [#1198](https://github.com/obeli-sk/obelisk/pull/1198)
+  [#1370](https://github.com/obeli-sk/obelisk/pull/1370)
+  [#1382](https://github.com/obeli-sk/obelisk/pull/1382)
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+- *(auth)* The API accepts OIDC ID tokens from issuers trusted in `api.oidc`, such as Fly.io
+  machine tokens. Each entry requires an `issuer`, an `audience`, and exact `claims` matches, which
+  accept `${VAR}` and `${VAR:-default}` from the server's environment. Signing keys are fetched via
+  OIDC discovery. [#1140](https://github.com/obeli-sk/obelisk/pull/1140)
+  [#1329](https://github.com/obeli-sk/obelisk/pull/1329)
+- *(server)* New built-in `internal` HTTP server on `127.0.0.1:9091`, enabled by default, for
+  webhooks meant to sit behind authentication. `[[http_server.<name>.oidc]]` requires a matching
+  OIDC ID token on every request of a listener, and `http_server.<name>.api_auth = true` accepts
+  every token the API accepts. Every `http_server`, `[webui]` and the API accept `public_url`.
+  [#1311](https://github.com/obeli-sk/obelisk/pull/1311)
+  [#1312](https://github.com/obeli-sk/obelisk/pull/1312)
+- *(server)* `[idle_report]` (SQLite only) POSTs repeated reports to a URL while no HTTP request is
+  in flight, no execution is active and both quiet periods have elapsed, so a platform can suspend
+  the server. Reports of one idle period share its `period_id` and carry `next_run_at` for
+  scheduling a wake-up. Pending stub executions and executions no active executor can run do not
+  count as active. `server.idle.reported` and `server.idle.resumed` system events record the
+  transitions. [#1281](https://github.com/obeli-sk/obelisk/pull/1281)
+  [#1292](https://github.com/obeli-sk/obelisk/pull/1292)
+  [#1294](https://github.com/obeli-sk/obelisk/pull/1294)
+  [#1295](https://github.com/obeli-sk/obelisk/pull/1295)
+  [#1296](https://github.com/obeli-sk/obelisk/pull/1296)
+  [#1345](https://github.com/obeli-sk/obelisk/pull/1345)
+- *(server)* `health.listening_addr` enables an unauthenticated `GET /health` listener that reads
+  the active deployment from the database. Its requests do not count as activity for
+  `idle_report`. [#1301](https://github.com/obeli-sk/obelisk/pull/1301)
+  [#1367](https://github.com/obeli-sk/obelisk/pull/1367)
+- *(server)* `api.max_stream_duration` and `webhooks.max_stream_duration`, both 10 minutes by
+  default, end follow/SSE and streaming webhook responses. CLI followers reconnect.
+  [#1284](https://github.com/obeli-sk/obelisk/pull/1284)
 - *(server)* `[integrations] origins` in `server.toml` lists platform origins that receive the
   calling activity's or webhook's execution ID in the `Obelisk-Int-Execution-Id` request header.
   Origins match on scheme, host and port. [#1415](https://github.com/obeli-sk/obelisk/pull/1415)
-- *(cloud)* `cloud status` shows the account's plan, a hold stopping its apps, this month's
-  allowances and the apps' states. `cloud events` lists recent account events, such as allowance
-  warnings and holds, newest first. [#1416](https://github.com/obeli-sk/obelisk/pull/1416)
-  [#1429](https://github.com/obeli-sk/obelisk/pull/1429)
 - *(server)* `PUT /v1/executions/{execution-id}/repair` applies writes to a workflow whose history
   no longer matches its code, without replaying it. Writes use the `captured_writes` shape of
   `advance`, so a repair can append history events, create children and schedules, respond to
@@ -200,537 +213,384 @@ status` and `cloud events` report on the account, and `cloud app new` only creat
   last event may wait for a response. Finishing requires every child execution and delay to be
   awaited; otherwise the request fails with 422 or 409. A repaired child execution responds to
   its parent. [#1430](https://github.com/obeli-sk/obelisk/pull/1430)
+- *(api)* `GET /v1/info` returns the app name, Obelisk version, server start time, node run ID,
+  `switch_count`, the active deployment's ID and content digest, the app config digest,
+  `app_env_prefix`, the `[maintenance.gc]` settings and the `http_servers`, each with `has_routes`
+  and its `public_url`. `obelisk admin node-run-id` uses it.
+  [#1143](https://github.com/obeli-sk/obelisk/pull/1143)
+  [#1182](https://github.com/obeli-sk/obelisk/pull/1182)
+  [#1290](https://github.com/obeli-sk/obelisk/pull/1290)
+  [#1352](https://github.com/obeli-sk/obelisk/pull/1352)
+  [#1386](https://github.com/obeli-sk/obelisk/pull/1386)
+  [#1461](https://github.com/obeli-sk/obelisk/pull/1461)
+- *(api)* `GET /v1/app-policy` returns the running app policy as JSON, or as TOML with
+  `Accept: application/toml`. `GET /v1/app-toml` serves the verbatim app.toml.
+  [#1187](https://github.com/obeli-sk/obelisk/pull/1187)
+  [#1283](https://github.com/obeli-sk/obelisk/pull/1283)
+- *(api)* `GET /v1/executions/{id}/responses`, `/logs` and `/events-and-responses` accept
+  `follow=true` with `Accept: text/event-stream`, streaming pages until the execution finishes.
+  Reconnects resume through `Last-Event-ID`. `POST /v1/executions/status/batch` returns the status
+  and `max_version` of up to 200 executions, skipping missing ones; with `follow=true` it streams
+  changed statuses until every execution finished.
+  [#1214](https://github.com/obeli-sk/obelisk/pull/1214)
+  [#1218](https://github.com/obeli-sk/obelisk/pull/1218)
+- *(api)* `POST /v1/admin/executions/retain` and `POST /v1/admin/deployments/retain` accept a
+  `cursor` and return `next_execution_cursor` and `next_deployment_cursor`, so a caller can resume
+  a retention sweep where the previous batch stopped.
+  [#1231](https://github.com/obeli-sk/obelisk/pull/1231)
 - *(api)* `GET /v1/executions` and `execution list` filter by `outdated` (unfinished executions
   whose component digest is not in the active deployment), `upgrade_failed` (those whose
-  auto-upgrade to the active deployment failed) and repeatable `exclude_component_type`. The
-  active deployment's row in the deployment list reports `outdated` and `upgrade_failed` counts.
-  The Web UI hides webhook executions by default and can filter outdated and upgrade-failed ones.
+  auto-upgrade to the active deployment failed) and repeatable `exclude_component_type`
+  (`--exclude-component-type`). The active deployment's row in the deployment list reports
+  `outdated` and `upgrade_failed` counts.
   [#1432](https://github.com/obeli-sk/obelisk/pull/1432)
   [#1433](https://github.com/obeli-sk/obelisk/pull/1433)
-
-### Changed
-
-- *(cloud)* `cloud token new` inherits the current token's expiry unless `--expires-at` is set.
-  Use `-o` / `--output` for the private token file and `--force` to replace an existing file.
-  `cloud token list` hides revoked tokens unless `--show-revoked` is set.
-  [#1426](https://github.com/obeli-sk/obelisk/pull/1426)
-- *(server)* A local `app_name` may contain interior underscores, e.g. `demo_agent`. Cloud app names
-  stay DNS labels, so a template can use an underscore to work locally while forcing a rename
-  (in app.toml or with `--app`) before `cloud app push`.
-  [#1419](https://github.com/obeli-sk/obelisk/pull/1419)
-- *(cloud)* `--app` / `OBELISK_APP_NAME` overrides the `app_name` of app.toml in every `cloud app`
-  command instead of failing on a mismatch; the local file is not modified. Only a name taken
-  from the file is validated as a cloud app name.
-  [#1418](https://github.com/obeli-sk/obelisk/pull/1418)
-- **Breaking:** *(server)* Outbound HTTP requests that set an `Obelisk-Int-*` header are denied, with an
-  `outbound_http.denied` system event whose `rejected_by` is `reserved_header`. The prefix is
-  reserved for headers Obelisk sends to integrations.
-  [#1415](https://github.com/obeli-sk/obelisk/pull/1415)
-- **Breaking (RC):** *(cloud)* `cloud app new` only creates a bare app and fails when the name
-  exists, which makes it the way to be sure no existing app is reused, e.g. in CI. It no longer
-  takes `-a`, `--env`, `--secret`, `--fill` or `--fill-non-interactive`; configure the app with
-  `cloud app stage` or `cloud app push`. A `push` refused for missing values suggests `stage`.
-  [#1417](https://github.com/obeli-sk/obelisk/pull/1417)
-- *(cloud)* `cloud app push` creates a missing app with its app.toml and values in one request,
-  so the apply only switches to the submitted deployment instead of reconfiguring a bare app.
-  [#1417](https://github.com/obeli-sk/obelisk/pull/1417)
-- *(cloud)* `cloud app stage` submits and stages `./deployment.toml` by default, like `push`;
-  without the file the draft's deployment is kept. Staging a missing app requires a deployment
-  (fails before creating the app), so applying its draft brings up the whole app.
-  [#1417](https://github.com/obeli-sk/obelisk/pull/1417)
-- *(cloud)* `cloud app delete` reports that the deletion was accepted; `cloud app status` shows the
-  app as deleting until it is gone. [#1428](https://github.com/obeli-sk/obelisk/pull/1428)
-- *(cli)* Cloud `--json` output is documented as unstable: it prints control-plane responses as
-  received. [#1435](https://github.com/obeli-sk/obelisk/pull/1435)
-- *(webhook)* Webhook executions are created locked, with retries disabled, until
-  `request_timeout + max_stream_duration` plus a minute, so an execution orphaned by a server
-  crash finishes as timed out. Every webhook response body is bounded by `max_stream_duration`,
-  including bodies with a `Content-Length`, and an expired stream aborts the connection instead of
-  ending cleanly. A valid `Content-Length` header is kept for every webhook. Server shutdown waits
-  for running webhooks. [#1431](https://github.com/obeli-sk/obelisk/pull/1431)
-- *(generate)* `generate new` places the starter apps' JS sources under `src/`.
-  [#1420](https://github.com/obeli-sk/obelisk/pull/1420)
-- *(build)* Updated Rust dependencies. [#1424](https://github.com/obeli-sk/obelisk/pull/1424)
-  [#1425](https://github.com/obeli-sk/obelisk/pull/1425)
-
-### Fixed
-
-- *(webhook)* A V8 webhook records `Finished` when the client disconnects before the response
-  head or the request times out. [#1431](https://github.com/obeli-sk/obelisk/pull/1431)
-- *(webhook)* V8 webhooks see route parameters in `process.env`, as Boa and WASM webhooks do.
-  [#1434](https://github.com/obeli-sk/obelisk/pull/1434)
-
-## [0.43.0-rc.20](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.19...v0.43.0-rc.20)
-
-This release candidate lets cloud app owners read their app's logs and restore its database from
-the Litestream replica, pushes multi-file JS components and WASM backtrace sources to OCI, and
-interpolates environment variables in component locations. Wasmtime is updated to 51.
-
-### Added
-
-- *(cloud)* `cloud app logs` shows the logs of the app's Machines with their level, the newest
-  `-n` lines (default 100, at most 500) or the first ones after `--since`, an RFC 3339 time or a
-  duration like `30m`. [#1401](https://github.com/obeli-sk/obelisk/pull/1401)
-  [#1403](https://github.com/obeli-sk/obelisk/pull/1403)
-- *(cloud)* `cloud app db pull` restores the app's database from its Litestream replica with the
-  API token, running `litestream restore` (0.5.18 or newer) from PATH. Without `--output DIR` it
-  restores into the directory a local `obelisk server run` uses for the app, so a pulled app.toml
-  runs on it unchanged; an existing database is kept unless `--force` is given. `cloud app pull
-  --db [DIR]` runs the same restore after pulling the files.
-  [#1399](https://github.com/obeli-sk/obelisk/pull/1399)
-  [#1404](https://github.com/obeli-sk/obelisk/pull/1404)
-- *(oci)* `component push` uploads a JS component that imports other files as its whole module
-  graph, in a layer of type `application/vnd.obelisk.js-graph.v0+json`, and `oci://` JS locations
-  load such graphs. A JS file without relative imports keeps the single-file layer, so older
-  servers can still pull it. Local JS paths are now read relative to the deployment file.
-  [#1406](https://github.com/obeli-sk/obelisk/pull/1406)
-- *(oci)* `component push --backtrace-sources` stores the WASM component's `backtrace.sources` in
-  the image's `obelisk.backtrace_sources:0` manifest annotation. Deployments pulling the image use
-  them for frame keys they do not map themselves.
-  [#1411](https://github.com/obeli-sk/obelisk/pull/1411)
-- *(deployment)* Component `location` values expand `${VAR}` and `${VAR:-default}` from the
-  submitter's environment when the deployment is read from disk, so one manifest can point to a
-  local build in development and an OCI reference elsewhere.
-  [#1405](https://github.com/obeli-sk/obelisk/pull/1405)
-- *(cron)* A tick skipped by `overlap = "skip"` appends a warning to the cron execution's log and
-  emits a tracing warning naming the unfinished execution and the next tick.
-  [#1408](https://github.com/obeli-sk/obelisk/pull/1408)
-- *(api)* `/v1/components` lists a cron's target function as the cron component's import.
-  [#1409](https://github.com/obeli-sk/obelisk/pull/1409)
-
-### Changed
-
-- *(server)* `server run` with unset required secrets or public environment variables now opens
-  the database and records `server.startup.failed` with stage `runtime_values` and the names in
-  `missing_secrets` and `missing_env` before exiting. Both lists are reported together; previously
-  missing secrets hid missing public environment variables.
-  [#1400](https://github.com/obeli-sk/obelisk/pull/1400)
-- *(sqlite)* While Litestream sync fails, commits that only wait for the local disk are released
-  after the fsync instead of stalling behind the replica; with `litestream.sync = "all"` every
-  commit still waits for replication. Resubmitting an already stored deployment now also waits for
-  replication. [#1412](https://github.com/obeli-sk/obelisk/pull/1412)
-- *(cloud)* `cloud app push` labels endpoints "Internal server" and "External server" and no
-  longer suggests the removed `cloud app fill`.
-  [#1397](https://github.com/obeli-sk/obelisk/pull/1397)
-- *(cli)* `server verify --dev` with a repair flag keeps `--dev` and `--deployment-id` when
-  reloading the configuration, so deployments with internal webhooks pass the final verification.
-  [#1397](https://github.com/obeli-sk/obelisk/pull/1397)
-- *(build)* Wasmtime 51.0.0, wasm-tools 0.263, zig 0.15 for cross builds, and updated Rust
-  dependencies and Web UI. [#1395](https://github.com/obeli-sk/obelisk/pull/1395)
-  [#1396](https://github.com/obeli-sk/obelisk/pull/1396)
-  [#1402](https://github.com/obeli-sk/obelisk/pull/1402)
-  [#1410](https://github.com/obeli-sk/obelisk/pull/1410)
-
-### Fixed
-
-- *(cli)* `generate token` omits the trailing newline when its output is not a terminal, so a
-  token redirected to a file or piped into a tool is used verbatim.
-  [#1407](https://github.com/obeli-sk/obelisk/pull/1407)
-
-## [0.43.0-rc.19](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.18...v0.43.0-rc.19)
-
-This release candidate renames `cloud app deploy` to `cloud app push` and lets `cloud app stage`
-stage a deployment next to the configuration, which `cloud app apply` then activates. Server
-checkpoints are removed in favor of deployment activation, and byte sizes in configuration take
-the unit as the key.
-
-### Added
-
-- *(sqlite)* `database.sqlite.litestream.sync = "deployments"` makes only deployment inserts wait
-  for Litestream, so a restored replica holds every submitted deployment without slowing other
-  commits. The default `"all"` keeps every commit synchronous.
-  [#1367](https://github.com/obeli-sk/obelisk/pull/1367)
 - *(api)* `POST /v1/admin/system-events` records events from processes running next to Obelisk.
   The code must start with the reserved `ext.` prefix, the event is attached to the current
   deployment, and an optional `dedupe_key` keeps one event per code, deployment and key.
   [#1385](https://github.com/obeli-sk/obelisk/pull/1385)
-- *(api)* `GET /v1/info` lists `http_servers`, each with `has_routes` for the active deployment
-  and its server.toml `public_url`. [#1386](https://github.com/obeli-sk/obelisk/pull/1386)
-- *(webui)* `webui.unstable_deployment_switch = false` hides the Web UI's deployment switch
-  buttons for platforms that activate deployments themselves; the API still accepts switches.
-  [#1387](https://github.com/obeli-sk/obelisk/pull/1387)
-- *(cli)* `server run --empty-deployment --deployment-id <id>` stores the empty deployment under
-  that ID, or reuses it when stored and empty, so a supervisor knows the ID before the first start.
-  [#1366](https://github.com/obeli-sk/obelisk/pull/1366)
-
-### Changed
-
-- **Breaking (RC):** *(cloud)* `cloud app deploy` is renamed to `cloud app push`, pairing with
-  `cloud app pull` and keeping it apart from `cloud app deployment`.
-  [#1384](https://github.com/obeli-sk/obelisk/pull/1384)
-- **Breaking (RC):** *(cloud)* `cloud app stage` creates a missing app with a bare app.toml and
-  says so, and accepts `--env`, `--secret`, `--fill` and `--fill-non-interactive`. With
-  `-d/--deployment` it stages a deployment in the draft: an existing deployment ID as is, or a
-  manifest submitted first; `--empty-deployment` submits an empty one. Without app.toml it keeps
-  the draft's configuration. It never applies, so a human can set the remaining secrets and run
-  `cloud app apply`, which sends no deployment ID: the provisioner activates the draft's staged
-  deployment, else keeps the active one. `cloud app push` creates a missing app bare, announces
-  it, and stages configuration, values and the uploaded deployment in its temporary draft before
-  applying it. [#1366](https://github.com/obeli-sk/obelisk/pull/1366)
-  [#1372](https://github.com/obeli-sk/obelisk/pull/1372)
-- **Breaking (RC):** *(cloud)* Drafts are opened with `PUT` and every edit, discard and apply
-  sends `If-Match: "draft-<id>"`, so a draft discarded and reopened by someone else is refused
-  with `412` instead of being edited or applied. Requires a provisioner that supports it.
-  [#1371](https://github.com/obeli-sk/obelisk/pull/1371)
-- **Breaking (RC):** *(cloud)* `cloud app deployment enqueue`, `apply` and `verify` are removed.
-  Cloud apps activate a deployment with `cloud app stage --deployment` and `cloud app apply`, or
-  with `cloud app push`; use `deployment verify` to verify locally.
-  [#1389](https://github.com/obeli-sk/obelisk/pull/1389)
-- *(config)* Byte sizes take the unit as the key (`bytes`, `kib`, `mib` or `gib`): app.toml
-  `cloud.memory_mb` becomes `memory.mib`, server.toml limits use `max_persisted_value_size`,
-  `max_deployment_file_size` and `max_transport_message_size`, and exec activities use
-  `max_output_size`. The 0.42 byte-count keys are still accepted with a deprecation warning;
-  setting both forms of one limit is an error.
-  [#1382](https://github.com/obeli-sk/obelisk/pull/1382)
-- *(config)* `cloud.integrations` entries in app.toml may carry any settings next to `env`.
-  Obelisk only reads `env`; `type` and the rest are validated by the cloud.
-  [#1370](https://github.com/obeli-sk/obelisk/pull/1370)
-- *(cli)* `--empty` is renamed to `--empty-deployment` in `server run` and `deployment
-  submit|enqueue|apply`; `--empty` remains an alias. `cloud app push --empty-deployment` pushes
-  an empty deployment without reading deployment.toml.
-  [#1366](https://github.com/obeli-sk/obelisk/pull/1366)
-- *(deployment)* A submit allowing unavailable runtime config accepts webhooks on HTTP servers
-  that server.toml configures but keeps closed, since the app.toml activating the deployment may
-  open them. Unknown servers are still rejected.
-  [#1369](https://github.com/obeli-sk/obelisk/pull/1369)
-- *(deployment)* Deployment retention keeps the most recently deactivated deployment instead of the
-  checkpointed one. [#1367](https://github.com/obeli-sk/obelisk/pull/1367)
-- *(server)* Started events of deployment submission, deployment switching, administrative
-  deletion and retention are logged at debug level.
-  [#1365](https://github.com/obeli-sk/obelisk/pull/1365)
-- *(build)* Updated Rust dependencies and the Web UI.
-  [#1376](https://github.com/obeli-sk/obelisk/pull/1376)
-  [#1380](https://github.com/obeli-sk/obelisk/pull/1380)
-
-### Removed
-
-- **Breaking (RC):** *(server)* `obelisk server checkpoint` and the app checkpoint table. The
-  launcher tracks the last-good configuration; `/health` reads the active deployment.
+- *(api)* `GET /v1/deployment-digests/{digest}` returns the deployment storing a content digest,
+  and `/v1/components` lists a cron's target function as the cron component's import.
+  [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
+  [#1409](https://github.com/obeli-sk/obelisk/pull/1409)
+- *(api)* The lifecycle API (server info, app policy, deployment switch) is described by an
+  authoritative OpenAPI document, with generated Rust and JavaScript clients.
+  [#1204](https://github.com/obeli-sk/obelisk/pull/1204)
+  [#1205](https://github.com/obeli-sk/obelisk/pull/1205)
+  [#1206](https://github.com/obeli-sk/obelisk/pull/1206)
+- *(deployment)* `PUT /v1/files/{digest}` uploads a single deployment file. The CLI uploads each
+  file the server reports missing in its own request, then resubmits the manifest. Uploaded files
+  not yet referenced by a deployment are kept for `maintenance.gc.upload_grace_period` (default
+  1 hour). [#1220](https://github.com/obeli-sk/obelisk/pull/1220)
+- *(deployment)* Component `location` values expand `${VAR}` and `${VAR:-default}` from the
+  submitter's environment when the deployment is read from disk, so one manifest can point to a
+  local build in development and an OCI reference elsewhere.
+  [#1405](https://github.com/obeli-sk/obelisk/pull/1405)
+- *(deployment)* `activity_wasm` components accept `backtrace.sources`, so their sources can be
+  viewed with the component. Activity backtraces are not captured yet.
+  [#1149](https://github.com/obeli-sk/obelisk/pull/1149)
+- *(sqlite)* `database.sqlite.litestream.socket` replicates synchronously: a commit is revealed
+  only after Litestream uploaded its WAL. `litestream.sync = "deployments"` makes only deployment
+  inserts wait, so a restored replica holds every submitted deployment without slowing other
+  commits; the default `"all"` makes every commit wait. While sync fails, commits that only wait
+  for the local disk are released after the fsync. Litestream must be replicating the database
+  before the server starts. [#1347](https://github.com/obeli-sk/obelisk/pull/1347)
   [#1367](https://github.com/obeli-sk/obelisk/pull/1367)
-
-### Fixed
-
-- *(cli)* `deployment submit` reports the server's message on an ID or content conflict instead
-  of failing with "missing field `missing_digest_fields`".
-  [#1368](https://github.com/obeli-sk/obelisk/pull/1368)
-- *(cli)* Generated starter and WIT files are flushed before the command reports success, so an
-  immediate reader no longer sees empty or incomplete files.
-  [#1375](https://github.com/obeli-sk/obelisk/pull/1375)
-
-### Security
-
-- *(deps)* Wasmtime 50.0.3 fixes RUSTSEC-2026-0587, a WASI filesystem sandbox escape on Windows
-  through a drive-prefixed path component.
-  [#1392](https://github.com/obeli-sk/obelisk/pull/1392)
-
-## [0.43.0-rc.18](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.17...v0.43.0-rc.18)
-
-This release candidate adds group fsync and synchronous Litestream replication for SQLite, and
-guards deployment switches with `If-Match`, which every API client calling
-`PUT /v1/deployments/{id}/switch` must now send. Cloud configuration is staged in named drafts,
-and `cloud app` commands select the app per subcommand.
-
-### Added
-
-- *(sqlite)* `database.sqlite.fsync = "group"` runs SQLite with `synchronous = NORMAL` and lets a
-  single fsync of the WAL cover all earlier commits. It runs before a commit is revealed outside of
-  the server: before an API call or webhook responds, an activity runs, or an external read
-  returns. The default stays `commit`; combining `group` with `pragma.synchronous` is rejected.
-  [#1346](https://github.com/obeli-sk/obelisk/pull/1346)
-- *(sqlite)* `database.sqlite.litestream.socket` replicates synchronously: every durability sync
-  also waits for Litestream to upload the WAL, so a commit is revealed only after it is
-  replicated. Litestream must be replicating the database before the server starts.
-  [#1347](https://github.com/obeli-sk/obelisk/pull/1347)
-
-### Changed
-
-- **Breaking:** *(deployment)* `PUT /v1/deployments/{id}/switch` requires
-  `If-Match: "<node_run_id>:<switch_count>"`, both read from `GET /v1/info`, which now reports
-  `switch_count`. The count grows with every applied or enqueued switch, including enqueueing the
-  active deployment in place of a queued one. It resets on restart along with the node run ID. A
-  request for what is already in effect (activating the active deployment, enqueueing the queued
-  one, or enqueueing the active one when nothing is queued) gets `200` whatever the header says, so
-  a retry after a lost response sees the outcome. A request that would change state with a stale
-  value gets `412` instead of overriding a later switch; its body reports `if_match`,
-  `deployment_id` and `enqueued_deployment_id`. A request without the header gets `428`.
-  `deployment apply` and `deployment enqueue` send it.
-  [#1352](https://github.com/obeli-sk/obelisk/pull/1352)
-  [#1363](https://github.com/obeli-sk/obelisk/pull/1363)
-- **Breaking (RC):** *(cloud)* `stage`, `env` and `secrets` `set`/`unset` edit a named draft
-  (`--draft`, default `default`), and `unstage` discards one. `apply` applies a draft's staged
-  changes and fails when nothing is staged; `--reapply` re-applies the applied revision. `apply`
-  and `deploy` accept `--env NAME[=VALUE]` and `--secret NAME`, read from the same-named
-  environment variable when no value is given. `deploy` stages into a temporary draft and discards
-  it on failure. The `fill` subcommand and `deploy --command-id` are removed; use `deploy --fill` or
-  `--fill-non-interactive`. `status` lists drafts and requires a provisioner that serves them.
-  [#1353](https://github.com/obeli-sk/obelisk/pull/1353)
-  [#1357](https://github.com/obeli-sk/obelisk/pull/1357)
-  [#1359](https://github.com/obeli-sk/obelisk/pull/1359)
-- **Breaking (RC):** *(cloud)* `cloud apps list` becomes `cloud app list`, and `--app`
-  (`OBELISK_APP_NAME`) moves from the `cloud app` group onto each subcommand, e.g.
-  `cloud app status --app NAME`. `cloud app status` and `deploy` print the endpoints the applied
-  configuration serves; `cloud app get` and `cloud app endpoint` are removed.
-  [#1342](https://github.com/obeli-sk/obelisk/pull/1342)
-- *(cloud)* `cloud app apply`, `enable`, `disable` and `delete` with `--command-id` first ask the
-  cloud for that command's result and report it when the command was already accepted. A retried
-  `apply` no longer rebuilds its request from drafts and app state that the first attempt may have
-  changed. [#1362](https://github.com/obeli-sk/obelisk/pull/1362)
-- *(cloud)* `cloud app status` shows reconciliation attempts, the next attempt time and errors,
-  and no longer suggests `apply --reapply` to reach the intended state; the provisioner retries
-  automatically. [#1361](https://github.com/obeli-sk/obelisk/pull/1361)
-- *(build)* Migrated to Rust 1.100.0 and updated Rust dependencies, JS runtimes and the Web UI.
-  [#1343](https://github.com/obeli-sk/obelisk/pull/1343)
-  [#1344](https://github.com/obeli-sk/obelisk/pull/1344)
-  [#1355](https://github.com/obeli-sk/obelisk/pull/1355)
-  [#1360](https://github.com/obeli-sk/obelisk/pull/1360)
-
-### Fixed
-
-- *(executor)* An activity run interrupted by a deployment switch or server shutdown consumes a
-  retry, so `max_retries` is respected. Previously the execution was unlocked and ran again
-  without counting the attempt; with no retries left it now finishes as an execution failure.
-  [#1351](https://github.com/obeli-sk/obelisk/pull/1351)
-- *(deployment)* Deployment WASM blobs are written to the cache atomically. A full disk
-  previously left a truncated blob that failed every later deployment with a content digest
-  mismatch; an existing corrupt blob is now replaced.
-  [#1348](https://github.com/obeli-sk/obelisk/pull/1348)
-- *(server)* `idle_report` ignores pending executions no active executor can run, such as
-  workflows rejected by automatic upgrade or trackers of obsolete crons, which kept the server
-  from reporting idle. [#1345](https://github.com/obeli-sk/obelisk/pull/1345)
-- *(nix)* The Nix package builds vendored zstd and SQLite again with the updated nixpkgs.
-  [#1358](https://github.com/obeli-sk/obelisk/pull/1358)
-
-## [0.43.0-rc.17](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.16...v0.43.0-rc.17)
-
-This release candidate adds verified PostgreSQL TLS, uses the system's certificates for outbound
-HTTPS, and improves recovery when SQLite runs out of space. Cloud logins gain account aliases and
-default selection, with a credentials file format change that requires manual conversion.
-Experimental VM activities have been removed; deployments and server configuration must drop
-their VM settings before upgrading.
-
-### Added
-
-- *(app)* Internal public environment source `source = "app-name"` exposes the configured app
-  name to deployments. [#1339](https://github.com/obeli-sk/obelisk/pull/1339)
+  [#1412](https://github.com/obeli-sk/obelisk/pull/1412)
 - *(postgres)* `database.postgres.ssl_mode = "verify_full"` encrypts connections and verifies
   the certificate chain and host name against the system's certificates. `ssl_root_cert` selects
   a PEM file of trusted CAs instead. TLS remains disabled by default.
   [#1331](https://github.com/obeli-sk/obelisk/pull/1331)
-- *(server)* OIDC `issuer`, `audience` and claim values in `api.oidc` and
-  `http_server.<name>.oidc` accept `${VAR}` and `${VAR:-default}` from the server's environment.
-  Missing variables stop startup, and resolved values are validated.
-  [#1329](https://github.com/obeli-sk/obelisk/pull/1329)
-- *(cli)* `server verify --dev` uses the development listener policy, allowing verification to
-  resolve internal HTTP server URLs without configured credentials.
-  [#1326](https://github.com/obeli-sk/obelisk/pull/1326)
-
-### Changed
-
-- **Breaking (RC):** *(cloud)* `auth login` accepts `--account` aliases and `--default`, preserves
-  saved names on refresh, and distinguishes backends by full API URL. Credentials now use
-  `[account."name"]` tables instead of `[[account]]`; manually convert each table using its saved
-  account name, or remove the credentials file and log in again. Account selection is case-sensitive.
-  [#1328](https://github.com/obeli-sk/obelisk/pull/1328)
-- *(cloud)* `auth login` defaults its API URL to `OBELISK_CLOUD_API_URL`, falling back to
-  `https://cloud.obeli.sk/api` when unset or empty. An explicit URL takes precedence.
-  [#1337](https://github.com/obeli-sk/obelisk/pull/1337)
-- *(http)* Outbound HTTPS from activities and webhooks trusts the system's
-  certificates instead of bundled Mozilla roots, including private CAs installed on the host.
-  Hosts without a CA bundle must install one for HTTPS requests to work.
-  [#1332](https://github.com/obeli-sk/obelisk/pull/1332)
-- *(postgres)* Database operations check out pooled clients only while in use, so waiting
-  executors and workflows no longer exhaust the connection pool.
-  [#1331](https://github.com/obeli-sk/obelisk/pull/1331)
-- *(build)* Updated Rust dependencies.
-  [#1334](https://github.com/obeli-sk/obelisk/pull/1334)
-- *(release)* Improved ARM GNU loader selection and release caching; native ARM validation is
-  optional in the release workflow.
-  [#1325](https://github.com/obeli-sk/obelisk/pull/1325)
-
-### Fixed
-
-- *(sqlite)* Full-database writes return HTTP `507` instead of `503`. Executors back off after
-  failed ticks instead of spinning and repeatedly logging errors. The server can start against
-  a full database despite failed audit, deployment refresh or cron registration writes, allowing
-  retention to free space. Batched transactions restart after SQLite rolls back a physical
-  transaction, preventing partial writes from subsequent failed operations.
-  [#1333](https://github.com/obeli-sk/obelisk/pull/1333)
-- *(cloud)* Verbose `auth status` prints the credentials file path on stderr, including when the
-  file is missing or unreadable, while preserving JSON output.
-  [#1327](https://github.com/obeli-sk/obelisk/pull/1327)
-
-### Removed
-
-- **Breaking (RC):** *(activity-vm)* Removed experimental `[[activity_vm]]` components and their
-  VM backends. Remove VM components from deployments and `[limits.activities.vm_bochs]` from
-  server configuration. [#1338](https://github.com/obeli-sk/obelisk/pull/1338)
-
-## [0.43.0-rc.16](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.15...v0.43.0-rc.16)
-
-This release candidate closes HTTP servers by default and makes API authentication mandatory:
-`--no-auth` is gone, webhook endpoints name their `http_server`, and an `http_server` without
-credentials must be listed in `public_http_servers`. It also adds idle reporting for platforms that
-suspend servers, `obelisk cloud auth` login, unique deployment content, and count-based retention,
-which by default keeps the newest 1000 finished executions.
-
-### Added
-
-- *(server)* New built-in `internal` HTTP server on `127.0.0.1:9091`, enabled by default, for
-  webhooks meant to sit behind authentication. [#1311](https://github.com/obeli-sk/obelisk/pull/1311)
-- *(app)* New public env source `source = "http-server-url"` with `http_server = "<name>"` reads
-  any HTTP server except the Web UI, which keeps `webui-url`. Every `http_server` and the API
-  accept `public_url`, validated when server.toml loads like `webui.public_url`; `api-url` uses
-  `api.public_url`. [#1311](https://github.com/obeli-sk/obelisk/pull/1311)
+- *(config)* `type = "internal"` secrets in `app.toml` resolve to the generated startup API
+  token, granting full API access to components they are exposed to. The value rotates on every
+  restart. Internal secrets require an enabled API and reject `optional`. Secrets without a `type`
+  remain env-backed (`type = "env"`). [#1168](https://github.com/obeli-sk/obelisk/pull/1168)
+- *(config)* Public environment entries can use `type = "internal"` with `source = "api-url"`,
+  `"webui-url"`, `"http-server-url"` (with `http_server = "<name>"`) or `"app-name"`. These
+  required values ignore process environment overrides and resolve from the server's listeners and
+  their `public_url`. [#1176](https://github.com/obeli-sk/obelisk/pull/1176)
+  [#1311](https://github.com/obeli-sk/obelisk/pull/1311)
   [#1312](https://github.com/obeli-sk/obelisk/pull/1312)
-- *(server)* `[[http_server.<name>.oidc]]` requires a matching OIDC ID token on every request of
-  a listener, checked before routing. [#1311](https://github.com/obeli-sk/obelisk/pull/1311)
-- *(server)* `http_server.<name>.api_auth = true` accepts every token the API accepts (startup
-  token, `--api-token`, `api.token_hashes`, `api.oidc`) on a listener, alongside its own `oidc`.
-  It requires an enabled API, including with `--dev`.
-  [#1312](https://github.com/obeli-sk/obelisk/pull/1312)
-- *(server)* `[idle_report]` (SQLite only) POSTs repeated reports to a URL while no HTTP request is
-  in flight, no execution is active and both quiet periods have elapsed, so a platform can suspend
-  the server. Reports of one idle period share its `period_id` and carry `next_run_at` for
-  scheduling a wake-up. Pending stub executions do not count as active. `server.idle.reported` and
-  `server.idle.resumed` system events record the transitions.
-  [#1281](https://github.com/obeli-sk/obelisk/pull/1281)
-  [#1292](https://github.com/obeli-sk/obelisk/pull/1292)
-  [#1294](https://github.com/obeli-sk/obelisk/pull/1294)
-  [#1295](https://github.com/obeli-sk/obelisk/pull/1295)
-  [#1296](https://github.com/obeli-sk/obelisk/pull/1296)
-- *(server)* `health.listening_addr` enables an unauthenticated `GET /health` listener that reads
-  the database. Its requests do not count as activity for `idle_report`.
-  [#1301](https://github.com/obeli-sk/obelisk/pull/1301)
-- *(server)* `api.max_stream_duration` and `webhooks.max_stream_duration`, both 10 minutes by
-  default, end follow/SSE and streaming webhook responses cleanly. CLI followers reconnect.
-  [#1284](https://github.com/obeli-sk/obelisk/pull/1284)
-- *(cloud)* `obelisk cloud auth` logs in through a browser by pasting a code, and `status`, `switch`
-  and `logout` manage the saved accounts in a private credentials file. `--account` or
-  `OBELISK_CLOUD_ACCOUNT` selects an account written `<slug>@<API host>`.
-  [#1321](https://github.com/obeli-sk/obelisk/pull/1321)
-  [#1323](https://github.com/obeli-sk/obelisk/pull/1323)
-- *(cloud)* `cloud app status` reports health and wake failures and shows an idle-suspended app as
-  `running (suspended)`. New `cloud app events` lists recent lifecycle and Machine events.
-  [#1305](https://github.com/obeli-sk/obelisk/pull/1305)
-  [#1308](https://github.com/obeli-sk/obelisk/pull/1308)
-- *(cloud)* App endpoints include the `internal--` URL.
-  [#1317](https://github.com/obeli-sk/obelisk/pull/1317)
-- *(cli)* `obelisk app pull` and `obelisk cloud app pull` write the running `app.toml`, the active
-  deployment and its source files. `GET /v1/app-toml` serves the verbatim file, and `deployment pull`
-  defaults to the active deployment. [#1283](https://github.com/obeli-sk/obelisk/pull/1283)
-- *(cli)* `obelisk generate app-name` prints a random app name and sets `app_name` in the app
-  config. Invalid `app_name` errors suggest it. [#1299](https://github.com/obeli-sk/obelisk/pull/1299)
-- *(cli)* `obelisk component source` lists or prints a component's source files, backed by
-  `GET /v1/components/{digest}/sources`, which now include exec and VM activity scripts.
-  `execution events --backtraces` shows persisted backtraces.
-  [#1304](https://github.com/obeli-sk/obelisk/pull/1304)
-- *(api)* `GET /v1/info` reports the `[maintenance.gc]` settings in an optional `gc` object.
-  [#1290](https://github.com/obeli-sk/obelisk/pull/1290)
-- *(gc)* `max_count` for `[maintenance.gc.retention.executions]` and
-  `[maintenance.gc.retention.deployments]`; `0` disables the limit.
-  [#1254](https://github.com/obeli-sk/obelisk/pull/1254)
+  [#1339](https://github.com/obeli-sk/obelisk/pull/1339)
+- *(config)* `app_env_prefix` in `server.toml` is prepended to the process environment names
+  read for app public env and env-backed secrets. When set, lookups never fall back to the
+  unprefixed names. [#1168](https://github.com/obeli-sk/obelisk/pull/1168)
+- *(config)* Outbound HTTP rules accept `url_prefix` with an optional `url_regex_suffix` instead
+  of `pattern` and `request_url_regex`. Environment variables expand before the prefix is
+  regex-escaped, and trailing slashes are preserved when matching; a bare origin matches any path.
+  [#1178](https://github.com/obeli-sk/obelisk/pull/1178)
+  [#1189](https://github.com/obeli-sk/obelisk/pull/1189)
+- *(http)* Outbound HTTP connections of activities and webhooks are pooled per scheme, host and
+  port. Configure with `[outbound_http_pool]` in `server.toml`: `max_idle_per_host` (default
+  `16`, `0` disables pooling) and `idle_timeout` (default 4 seconds). The pool honors the
+  server's `Keep-Alive: timeout` hint and expires connections by wall clock, so a connection idle
+  across a VM suspension is not reused.
+  [#1212](https://github.com/obeli-sk/obelisk/pull/1212)
+  [#1228](https://github.com/obeli-sk/obelisk/pull/1228)
+  [#1247](https://github.com/obeli-sk/obelisk/pull/1247)
+  [#1276](https://github.com/obeli-sk/obelisk/pull/1276)
+- *(webhook)* WASIp3 webhooks send the response as soon as the guest produces headers and
+  stream the body, so SSE and other incremental responses arrive as they are written.
+  [#1209](https://github.com/obeli-sk/obelisk/pull/1209)
+- *(js)* JS webhooks (Boa and V8) can return a `Response` over a `ReadableStream`, forward a
+  `fetch` response body, or return a `fetch` response directly; chunks are sent as they are
+  enqueued. In webhooks and activities `fetch` resolves on headers and exposes `Response.body` as
+  a stream, and parallel V8 fetches run concurrently. V8 responses gain `bytes()` and
+  `arrayBuffer()`, V8 `Headers` gains `getSetCookie()`, and `TextDecoder` supports
+  `{ stream: true }`. [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
+  [#1219](https://github.com/obeli-sk/obelisk/pull/1219)
+- *(js)* Boa and V8 support `crypto.subtle.digest` with SHA-256, SHA-384, and SHA-512.
+  [#1227](https://github.com/obeli-sk/obelisk/pull/1227)
+- *(js)* V8 `URLSearchParams` accepts record and pair-list initializers, `URL` supports the
+  `search` and `hash` setters, and `new URL(relative, base)` resolves against the base and
+  removes dot segments. [#1237](https://github.com/obeli-sk/obelisk/pull/1237)
+- *(webhook)* Webhook listeners accept HTTP/2 alongside HTTP/1.1.
+  [#1197](https://github.com/obeli-sk/obelisk/pull/1197)
+- *(webhook)* Setting `webhooks.persist_on_outbound_http = true` in `server.toml` also persists a
+  webhook execution when it sends an outbound HTTP request, so its HTTP client traces are kept.
+  The `Created` event's metadata records the incoming request as `http:method` and `http:uri`, and
+  the `Finished` event gains `http_response` with the response status or error.
+  [#1223](https://github.com/obeli-sk/obelisk/pull/1223)
+  [#1224](https://github.com/obeli-sk/obelisk/pull/1224)
+- *(scheduling)* Typed `-schedule-with-id` extensions let webhooks and workflows supply a
+  top-level execution ID. The WIT packages are now `obelisk:types@6.1.0`,
+  `obelisk:workflow@7.1.0`, and `obelisk:webhook@7.1.0`; components importing the previous minor
+  versions remain accepted. JavaScript typed schedules accept `executionId` in their leading
+  schedule object. Matching retries reuse the original execution; different targets, parameters,
+  or timing return a conflict. [#1134](https://github.com/obeli-sk/obelisk/pull/1134)
+- *(cron)* A tick skipped by `overlap = "skip"` appends a warning to the cron execution's log and
+  emits a tracing warning naming the unfinished execution and the next tick.
+  [#1408](https://github.com/obeli-sk/obelisk/pull/1408)
+- *(gc)* Periodic GC evicts least recently used artifacts from the WASM cache, protecting active
+  and prepared deployments across processes sharing the cache. Configure its soft limit with
+  `wasm.cache_max_size.mib` (default 256). The Wasmtime codegen cache limit defaults to 256 MiB
+  instead of 512 MiB and is configurable with `wasm.codegen_cache.max_size.mib`.
+  [#1230](https://github.com/obeli-sk/obelisk/pull/1230)
 - *(events)* `deployment.submit.files_missing` records submissions probing for missing files,
   `maintenance.gc.deferred_by_deployment` records busy GC steps, and `maintenance.gc.completed`
   records the active deployment. [#1253](https://github.com/obeli-sk/obelisk/pull/1253)
+- *(cli)* `obelisk app pull` writes the running `app.toml`, the active deployment and its source
+  files, and `deployment pull` defaults to the active deployment.
+  [#1283](https://github.com/obeli-sk/obelisk/pull/1283)
+- *(cli)* `obelisk deployment digest [PATH|ID]` prints the content digest of a deployment TOML or
+  of an existing deployment. [#1240](https://github.com/obeli-sk/obelisk/pull/1240)
+- *(cli)* `obelisk component source` lists or prints a component's source files, backed by
+  `GET /v1/components/{digest}/sources`, which include exec activity scripts.
+  `execution events --backtraces` shows persisted backtraces.
+  [#1304](https://github.com/obeli-sk/obelisk/pull/1304)
+- *(cli)* `obelisk generate app-name` prints a random app name; `--update-app-config [PATH]`
+  (default `./app.toml`) also sets `app_name`. Invalid `app_name` errors suggest it.
+  [#1299](https://github.com/obeli-sk/obelisk/pull/1299)
+  [#1444](https://github.com/obeli-sk/obelisk/pull/1444)
+- *(cli)* `component push` uploads a JS component that imports other files as its whole module
+  graph, in a layer of type `application/vnd.obelisk.js-graph.v0+json`, and `oci://` JS locations
+  load such graphs; a JS file without relative imports keeps the single-file layer.
+  `--backtrace-sources` stores a WASM component's `backtrace.sources` in the image's
+  `obelisk.backtrace_sources:0` annotation, used by deployments pulling the image. `--unless-same
+  <oci://repo:tag@sha256:digest>` skips the push when the image would have the same manifest
+  digest and is still in the registry. [#1406](https://github.com/obeli-sk/obelisk/pull/1406)
+  [#1411](https://github.com/obeli-sk/obelisk/pull/1411)
+  [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
+- *(cli)* `obelisk execution submit --follow-logs --show-derived` also streams logs of child
+  executions, prefixed with their execution ID.
+  [#1226](https://github.com/obeli-sk/obelisk/pull/1226)
+- *(cli)* `server run` and `server verify` accept `--deployment-id` to select an existing
+  deployment; with `--empty-deployment` it stores the empty deployment under that ID, so a
+  supervisor knows the ID before the first start.
+  [#1182](https://github.com/obeli-sk/obelisk/pull/1182)
+  [#1366](https://github.com/obeli-sk/obelisk/pull/1366)
+- *(cli)* `--verbose` reports HTTP requests, response statuses and elapsed time, and logs the
+  path, size and digest of each uploaded file. API requests send an `obelisk/<version>`
+  User-Agent. [#1161](https://github.com/obeli-sk/obelisk/pull/1161)
+  [#1202](https://github.com/obeli-sk/obelisk/pull/1202)
+  [#1220](https://github.com/obeli-sk/obelisk/pull/1220)
+- *(webui)* `webui.unstable_deployment_switch = false` hides the Web UI's deployment switch
+  buttons for platforms that activate deployments themselves; the API still accepts switches.
+  [#1387](https://github.com/obeli-sk/obelisk/pull/1387)
 
 ### Changed
 
-- **Breaking:** *(server)* Removed `--no-auth`. API authentication is always required.
-  New `--dev` prints the startup token and lets `internal` start without configured credentials.
-  App `public_http_servers` rejects the reserved names `internal` and `webui`.
-  [#1318](https://github.com/obeli-sk/obelisk/pull/1318)
 - **Breaking:** *(server)* Webhook listeners are configured in one `http_server` table keyed by
   name. `external.*` becomes `http_server.external.*`, and `[[http_server]] name = "x"` becomes
-  `[http_server.x]`. The old keys fail to load. The Web UI stays in `[webui]`; the name
-  `http_server.webui` is reserved. [#1311](https://github.com/obeli-sk/obelisk/pull/1311)
+  `[http_server.x]`. The old keys fail to load. The Web UI stays in `[webui]`; the names
+  `webui` and `internal` are reserved. [#1311](https://github.com/obeli-sk/obelisk/pull/1311)
   [#1312](https://github.com/obeli-sk/obelisk/pull/1312)
 - **Breaking:** *(app)* An `http_server` without `oidc` or `api_auth` starts only when app.toml
   lists it in `public_http_servers`, so `external` and `internal` stay closed by default. The Web
   UI is not an `http_server` and always starts. Listing a server that requires credentials, or a
   disabled or unknown one, records a `server.public_http_server.ignored` warning event.
   [#1312](https://github.com/obeli-sk/obelisk/pull/1312)
+  [#1318](https://github.com/obeli-sk/obelisk/pull/1318)
 - **Breaking:** *(deployment)* Webhook endpoints must set `http_server`; it no longer defaults to
   `external`. [#1313](https://github.com/obeli-sk/obelisk/pull/1313)
-- **Breaking:** *(app)* `app.toml` must set `app_name`. `OBELISK_APP_NAME`, when set, must match it;
-  without an app config file the name comes from `OBELISK_APP_NAME` alone.
+- **Breaking:** *(http)* Headers starting with `Obelisk-` are reserved for Obelisk. Obelisk
+  removes client-sent `Obelisk-*` headers before a webhook sees the request, so it only sees the
+  ones Obelisk adds, such as `Obelisk-Oidc-Claims`. Outgoing requests that set an `Obelisk-*`
+  header are denied with an `outbound_http.denied` system event whose `rejected_by` is
+  `reserved_header`; this includes a webhook forwarding its incoming `Obelisk-Oidc-Claims`. A
+  webhook response that sets an `Obelisk-*` header fails the execution with the header named and
+  returns 500 to the client. [#1415](https://github.com/obeli-sk/obelisk/pull/1415)
+  [#1474](https://github.com/obeli-sk/obelisk/pull/1474)
+- **Breaking:** *(app)* `app.toml` must set `app_name`. `OBELISK_APP_NAME` overrides it in
+  `server run` and `server verify` without modifying the file; without an app config file the name
+  comes from `OBELISK_APP_NAME` alone. App names must be 4-40 characters: lowercase ASCII letters,
+  digits, or interior hyphens, and locally also interior underscores. 0.42 accepted 1-63
+  characters. [#1162](https://github.com/obeli-sk/obelisk/pull/1162)
   [#1286](https://github.com/obeli-sk/obelisk/pull/1286)
-- **Breaking:** *(cli)* Cloud app commands refuse an explicit app config whose `app_name` differs
-  from `--app`/`OBELISK_APP_NAME`. `-a` only means `--app-config`, `cloud app stage` and `deploy`
-  discover `./app.toml`, `status` accepts `-a`, and `cloud app new` drops the positional name in
-  favor of `--app`. [#1256](https://github.com/obeli-sk/obelisk/pull/1256)
-- **Breaking:** *(cloud)* `obelisk cloud` drops `--api-url` and `--apps-domain`. A token alone
-  targets `https://cloud.obeli.sk/api`; a custom deployment sets the token with
-  `OBELISK_CLOUD_API_URL` and `OBELISK_CLOUD_APPS_DOMAIN`, and a partial set is an error. Commands
-  without a token or saved login fail locally with a hint.
-  [#1306](https://github.com/obeli-sk/obelisk/pull/1306)
-  [#1321](https://github.com/obeli-sk/obelisk/pull/1321)
-  [#1323](https://github.com/obeli-sk/obelisk/pull/1323)
+  [#1419](https://github.com/obeli-sk/obelisk/pull/1419)
+  [#1440](https://github.com/obeli-sk/obelisk/pull/1440)
+  [#1464](https://github.com/obeli-sk/obelisk/pull/1464)
+- **Breaking:** *(deployment)* `PUT /v1/deployments/{id}/switch` requires
+  `If-Match: "<node_run_id>:<switch_count>"`, both read from `GET /v1/info`. The count grows with
+  every applied or enqueued switch and resets on restart along with the node run ID. A request for
+  what is already in effect gets `200` whatever the header says, so a retry after a lost response
+  sees the outcome. A request that would change state with a stale value gets `412` instead of
+  overriding a later switch; its body reports `if_match`, `deployment_id` and
+  `enqueued_deployment_id`. A request without the header gets `428`. `deployment apply` and
+  `deployment enqueue` send it. [#1352](https://github.com/obeli-sk/obelisk/pull/1352)
+  [#1363](https://github.com/obeli-sk/obelisk/pull/1363)
 - **Breaking:** *(db)* A deployment's content digest is unique. Submitting content already stored
   under another ID returns `409`, and the server reuses the stored deployment when started with
   the same deployment file. The database migration keeps existing deployments storing the same
   content and marks all but one as superseded: the active or enqueued one, otherwise the most
-  recently updated. [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
+  recently updated. Resubmitting matching content under its ID bumps `updated_at` and sets the
+  description when one is given. [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
   [#1302](https://github.com/obeli-sk/obelisk/pull/1302)
   [#1303](https://github.com/obeli-sk/obelisk/pull/1303)
-- **Breaking:** *(gc)* Retention keeps the newest 1000 finished top-level executions and 100 inactive
-  deployments by default, and system events, executions and deployments default to a maximum age of
-  31 days instead of 30. Upgrading deletes finished executions beyond the limit; set `max_count = 0`
-  to keep the age limit only. [#1253](https://github.com/obeli-sk/obelisk/pull/1253)
+- **Breaking:** *(gc)* Retention accepts `max_count` (`0` disables the limit). Deployment retention
+  keeps the newest 20 inactive deployments by default; execution retention has no count limit by
+  default. System events, executions and deployments default to a maximum age of 31 days instead
+  of 30. Automatic deployment retention no longer deletes execution trees: an inactive deployment
+  that still has executions stays until execution retention removes them, and
+  `maintenance.gc.deployments_in_use` is recorded only while an unfinished execution keeps one.
+  Deployment retention orders by `updated_at` and keeps the most recently deactivated deployment.
+  Admin deployment retention without `delete_executions` reports deployments held by unfinished
+  executions as `blocked_non_terminal`.
+  [#1253](https://github.com/obeli-sk/obelisk/pull/1253)
   [#1254](https://github.com/obeli-sk/obelisk/pull/1254)
   [#1270](https://github.com/obeli-sk/obelisk/pull/1270)
+  [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
+  [#1367](https://github.com/obeli-sk/obelisk/pull/1367)
+  [#1476](https://github.com/obeli-sk/obelisk/pull/1476)
 - **Breaking:** *(events)* One `deployment.policy.applied` event, whose document lists each
   component's HTTP policy and secret exposure, replaces the per-component
   `component.http_policy.applied` and `component.secret_exposure.authorized` events. Failing to
   record it fails the startup or switch. `maintenance.gc.blocked` becomes
   `maintenance.gc.deployments_in_use`. [#1253](https://github.com/obeli-sk/obelisk/pull/1253)
   [#1266](https://github.com/obeli-sk/obelisk/pull/1266)
+- **Breaking:** *(sqlite)* `database.sqlite.fsync` defaults to `group`: SQLite runs with
+  `synchronous = NORMAL` and commits share one WAL fsync, which runs before anything is revealed
+  outside of the server (an API call or webhook responds, an activity runs, or an external read
+  returns). A power loss or OS crash can roll back only commits that were not revealed, though log
+  lines, traces and metrics may already mention them. Configurations setting `pragma.synchronous`
+  must now add `fsync = "commit"`. [#1346](https://github.com/obeli-sk/obelisk/pull/1346)
+  [#1437](https://github.com/obeli-sk/obelisk/pull/1437)
+- **Breaking:** *(cron)* Crons no longer start a new execution while the previous one is
+  unfinished. `overlap` on `[[cron]]` defaults to `skip`; set `overlap = "allow"` to restore
+  overlapping runs. [#1191](https://github.com/obeli-sk/obelisk/pull/1191)
+- **Breaking:** *(js)* V8 JS activity `response.headers` is a `Headers` object instead of a
+  `Map`: `get` returns `null` for a missing name and there is no `size`.
+  [#1219](https://github.com/obeli-sk/obelisk/pull/1219)
+- **Breaking:** *(cli)* Human-readable listings, progress, and confirmations go to stderr.
+  Stdout carries IDs, JSON, generated configuration, source content, execution logs and
+  execution results, which are pretty-printed as JSON. Scripts that capture human-readable output
+  must read stderr or use `--json`; with `--json`, follow modes emit flushed NDJSON, one compact
+  JSON object per line. [#1129](https://github.com/obeli-sk/obelisk/pull/1129)
+  [#1310](https://github.com/obeli-sk/obelisk/pull/1310)
+- **Breaking:** *(cli)* `deployment verify` validates deployment components without loading
+  app/server policy or database state. App/server configuration, runtime availability, and repair
+  flags are exclusive to `server verify`. Authored deployments reject generated `content_digest`
+  and `component_files` metadata; the CLI adds it during submission and removes it from exports.
+  [#1130](https://github.com/obeli-sk/obelisk/pull/1130)
 - **Breaking:** *(build)* Where jemalloc also serves C and C++ allocations, which excludes Apple
   targets, its options are read from `MALLOC_CONF` instead of `_RJEM_MALLOC_CONF`. SQLite and V8 no
   longer leave freed memory in glibc arenas, lowering retained and peak memory around deployment
   submissions. [#1322](https://github.com/obeli-sk/obelisk/pull/1322)
-- *(cloud)* Deploy uploads its deployment and activates it through provisioner Apply,
-  without enqueuing it on the tenant. Cloud `app deployment enqueue` and
-  `app deployment apply` reject direct activation and direct users to `app deploy`
-  or `app apply` instead. [#1315](https://github.com/obeli-sk/obelisk/pull/1315)
-- *(cloud)* `stage`, `apply` and `deploy` send the verbatim `app.toml` to the provisioner.
-  [#1288](https://github.com/obeli-sk/obelisk/pull/1288)
-- *(cli)* Execution results in default mode are pretty-printed as JSON on stdout, with
-  completion messages on stderr. Human-readable logs from `execution submit --follow-logs`
-  now go to stderr. With `--json`, submission, logs, and final results remain NDJSON on stdout
-  when following. [#1310](https://github.com/obeli-sk/obelisk/pull/1310)
-- *(api)* Resubmitting matching content under an existing deployment ID bumps `updated_at` and
-  sets the description when one is given; an empty description clears it, an omitted one is kept.
-  `GET /v1/deployment-digests/{digest}` returns the deployment storing a content digest.
-  [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
-- *(cli)* `obelisk deployment submit` and `enqueue` without `--deployment-id` resubmit stored
-  content under its existing deployment ID. [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
-- *(cli)* `obelisk cloud app deploy --description` describes the deployment.
-  [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
-- *(gc)* Deployment retention orders by `updated_at` for both age and count, so a resubmitted
-  deployment is kept as recent. [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
+- *(http)* Outbound HTTPS from activities and webhooks trusts the system's certificates instead
+  of bundled Mozilla roots, including private CAs installed on the host. Hosts without a CA bundle
+  must install one for HTTPS requests to work. TLS uses the aws-lc-rs crypto provider, preferring
+  the post-quantum X25519MLKEM768 key exchange, for outbound HTTP, OTLP export and OIDC token
+  verification. [#1332](https://github.com/obeli-sk/obelisk/pull/1332)
+  [#1446](https://github.com/obeli-sk/obelisk/pull/1446)
+- *(js)* Native V8 is the default JS runtime. Set `OBELISK_JS_RUNTIME=boa-wasm` to keep running JS
+  components on Boa compiled to WASM. [#1229](https://github.com/obeli-sk/obelisk/pull/1229)
+- *(js)* V8 `fetch` responses report the canonical `statusText` for the status code, matching Boa
+  and WASM components. A V8 webhook `Response` accepts `options.statusText`, validated as a reason
+  phrase, and sends a non-empty one as the reply's reason phrase.
+  [#1166](https://github.com/obeli-sk/obelisk/pull/1166)
+  [#1211](https://github.com/obeli-sk/obelisk/pull/1211)
+- *(webhook)* `[webhooks] request_timeout` limits only the time until the response headers are
+  returned, for WASIp3 and V8 JS webhooks too. Every webhook response body is bounded by
+  `max_stream_duration`, and an expired stream aborts the connection. Webhook executions are
+  created locked, with retries disabled, until `request_timeout + max_stream_duration` plus a
+  minute, so an execution orphaned by a server crash finishes as timed out. A valid
+  `Content-Length` header is kept for every webhook. Server shutdown waits for running webhooks.
+  [#1209](https://github.com/obeli-sk/obelisk/pull/1209)
+  [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
+  [#1431](https://github.com/obeli-sk/obelisk/pull/1431)
+- *(config)* Byte sizes take the unit as the key (`bytes`, `kib`, `mib` or `gib`): server.toml
+  limits use `max_persisted_value_size`, `max_deployment_file_size` and
+  `max_transport_message_size`, and exec activities use `max_output_size`. Setting both the 0.42
+  byte-count key and the new form of one limit is an error.
+  [#1382](https://github.com/obeli-sk/obelisk/pull/1382)
+- *(cron)* Cron registration persists independently of execution history, so GC of an `@once`
+  tracker cannot cause resubmission. Recurring trackers roll over at a 1,000-event watermark,
+  allowing GC of their old history while preserving overlap checks.
+  [#1234](https://github.com/obeli-sk/obelisk/pull/1234)
+- *(sqlite)* Databases use incremental auto-vacuum, and periodic GC drains free pages in bounded
+  batches. Existing databases are converted once at startup with a full `VACUUM`, which can
+  increase startup time and requires additional temporary disk space. Prepared statements with a
+  bound `LIMIT` are no longer recompiled on every execution, cutting an idle server's CPU usage.
+  [#1233](https://github.com/obeli-sk/obelisk/pull/1233)
+  [#1235](https://github.com/obeli-sk/obelisk/pull/1235)
+  [#1273](https://github.com/obeli-sk/obelisk/pull/1273)
+- *(postgres)* Database operations check out pooled clients only while in use, so waiting
+  executors and workflows no longer exhaust the connection pool.
+  [#1331](https://github.com/obeli-sk/obelisk/pull/1331)
+- *(server)* A deployment submit over the web API keeps compiling and persisting after the client
+  disconnects or times out. Resubmitting the same deployment ID while it is in flight waits for it
+  instead of failing as busy. [#1239](https://github.com/obeli-sk/obelisk/pull/1239)
+- *(server)* `server run` with unset required secrets or public environment variables records
+  `server.startup.failed` with stage `runtime_values` and the names in `missing_secrets` and
+  `missing_env` before exiting. Startup errors explain missing configuration, such as an
+  `http-server-url` naming an absent http_server or an `[[outbound_http.allowed_host]]` rule whose
+  environment variable is missing. [#1400](https://github.com/obeli-sk/obelisk/pull/1400)
+  [#1438](https://github.com/obeli-sk/obelisk/pull/1438)
+  [#1441](https://github.com/obeli-sk/obelisk/pull/1441)
+- *(deployment)* A submit allowing unavailable runtime config accepts webhooks on HTTP servers
+  that server.toml configures but keeps closed, since the app.toml activating the deployment may
+  open them. [#1369](https://github.com/obeli-sk/obelisk/pull/1369)
 - *(api)* `GET /v1/deployments` lists the most recently updated deployments first, and deployment
   responses expose optional `updated_at`. [#1260](https://github.com/obeli-sk/obelisk/pull/1260)
   [#1262](https://github.com/obeli-sk/obelisk/pull/1262)
   [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
-- *(cli)* The default `obelisk generate new` template probes one site on a cron schedule and shows
-  its uptime and latency history. The dashboard reads probe runs through the Obelisk API using
-  internal secrets and URLs supplied by the server, so it needs no configuration. A directory name
-  that fails app name validation is replaced by a random one.
+- *(events)* System events are logged through tracing at their own level; DEBUG events, such as
+  successful periodic GC and started deployment submissions, switches, deletions and retention,
+  stay hidden at the default INFO. The `code` filter matches by prefix, so `maintenance.gc` finds
+  `maintenance.gc.failed`. Retention never deletes events of the current node run. The
+  configuration snapshot records the full app policy, as version 3.
+  [#1266](https://github.com/obeli-sk/obelisk/pull/1266)
+  [#1273](https://github.com/obeli-sk/obelisk/pull/1273)
+  [#1274](https://github.com/obeli-sk/obelisk/pull/1274)
+  [#1293](https://github.com/obeli-sk/obelisk/pull/1293)
+  [#1365](https://github.com/obeli-sk/obelisk/pull/1365)
+- *(cli)* Deployment `submit`, `apply`, and `enqueue` reuse the active deployment when its parsed
+  content and description match, and without `--deployment-id` resubmit stored content under its
+  existing ID. `--empty` is renamed to `--empty-deployment` in `server run` and `deployment
+  submit|enqueue|apply`. [#1127](https://github.com/obeli-sk/obelisk/pull/1127)
+  [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
+  [#1366](https://github.com/obeli-sk/obelisk/pull/1366)
+- *(cli)* Server commands discover `./app.toml` when `--app-config` is omitted.
+  [#1131](https://github.com/obeli-sk/obelisk/pull/1131)
+- *(cli)* `server verify` supports scoped `--fix-app-declarations`, `--fix-app-http-permissions`,
+  `--fix-app-exec-permissions`, and `--fix-app-secret-exposure` repairs. `--fix` applies all app
+  repairs, while platform exec permissions require explicit `--fix-server-exec-permissions`.
+  Repairs preserve existing grants and rerun verification. `--allow-unavailable-runtime-config`
+  tolerates missing values while still enforcing declarations and permissions, and `--dev` uses
+  the development listener policy. [#1130](https://github.com/obeli-sk/obelisk/pull/1130)
+  [#1131](https://github.com/obeli-sk/obelisk/pull/1131)
+  [#1326](https://github.com/obeli-sk/obelisk/pull/1326)
+- *(cli)* `component push` uploads WASM bytes unchanged by default; `--componentize` uploads the
+  component converted from a core WASM module. Both modes check that core WASM modules can be
+  converted. Pushing a WASM component is deterministic: the same component, metadata and
+  backtrace sources give the same manifest digest.
+  [#1471](https://github.com/obeli-sk/obelisk/pull/1471)
+  [#1475](https://github.com/obeli-sk/obelisk/pull/1475)
+- *(cli)* `obelisk generate new` creates an app that probes one site on a cron schedule and shows
+  its uptime and latency history, reading probe runs through the Obelisk API with internal
+  secrets and URLs, so it needs no configuration. JS sources are placed under `src/`. A directory
+  name that fails app name validation is replaced by a random one. The previous starter is
+  available via `--template minimal`. [#1160](https://github.com/obeli-sk/obelisk/pull/1160)
   [#1277](https://github.com/obeli-sk/obelisk/pull/1277)
   [#1320](https://github.com/obeli-sk/obelisk/pull/1320)
-- *(events)* The system event `code` filter matches by prefix, so `maintenance.gc` finds
-  `maintenance.gc.failed`. [#1274](https://github.com/obeli-sk/obelisk/pull/1274)
-- *(events)* System events are logged through tracing at their own level; DEBUG events stay hidden
-  at the default INFO. Retention never deletes events of the current node run.
-  [#1266](https://github.com/obeli-sk/obelisk/pull/1266)
-  [#1293](https://github.com/obeli-sk/obelisk/pull/1293)
-- *(server)* The configuration snapshot records the full app policy, as version 3.
-  [#1266](https://github.com/obeli-sk/obelisk/pull/1266)
+  [#1420](https://github.com/obeli-sk/obelisk/pull/1420)
 - *(cli)* `obelisk --version` of Nix builds includes the short git commit.
   [#1252](https://github.com/obeli-sk/obelisk/pull/1252)
 - *(webui)* App config page, GC settings on the Info page, system event scope toggles and a single
-  search form, retention forms prefilled with the new defaults, webhook details on executions, and
-  follow streams that reconnect. [#1257](https://github.com/obeli-sk/obelisk/pull/1257)
+  search form, retention forms prefilled with the new defaults, webhook details on executions,
+  follow streams that reconnect, and filters for outdated and upgrade-failed executions; webhook
+  executions are hidden by default. [#1183](https://github.com/obeli-sk/obelisk/pull/1183)
+  [#1257](https://github.com/obeli-sk/obelisk/pull/1257)
   [#1263](https://github.com/obeli-sk/obelisk/pull/1263)
   [#1267](https://github.com/obeli-sk/obelisk/pull/1267)
   [#1271](https://github.com/obeli-sk/obelisk/pull/1271)
@@ -739,624 +599,133 @@ which by default keeps the newest 1000 finished executions.
   [#1291](https://github.com/obeli-sk/obelisk/pull/1291)
   [#1314](https://github.com/obeli-sk/obelisk/pull/1314)
   [#1319](https://github.com/obeli-sk/obelisk/pull/1319)
-
-### Removed
-
-- **Breaking:** *(cli)* Removed `obelisk execution get`, the alias for `execution status`.
-  Use `execution status` for the current state or `execution result` for the final result.
-  [#1309](https://github.com/obeli-sk/obelisk/pull/1309)
-
-### Deprecated
-
-- *(api)* `POST /v1/deployments`, as its retries create duplicate deployments. Use
-  `PUT /v1/deployments/{deployment_id}` with a client-generated ID.
-  [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
-- *(api)* Multipart `PUT /v1/deployments/{deployment_id}` requests. Upload the files
-  referenced by the deployment to `PUT /v1/files/{digest}`, then submit the deployment as JSON.
-  [#1316](https://github.com/obeli-sk/obelisk/pull/1316)
-
-### Fixed
-
-- *(api)* Listing executions no longer drops or repeats those sharing a timestamp at page
-  boundaries. `GET /v1/executions` returns an opaque `cursor` per item for the new `order`
-  parameter; bare timestamp and execution ID cursors are still accepted.
-  [#1261](https://github.com/obeli-sk/obelisk/pull/1261)
-- *(cron)* A newly registered cron waits for its first occurrence instead of submitting on deploy;
-  `@once` still submits immediately. [#1282](https://github.com/obeli-sk/obelisk/pull/1282)
-- *(http)* Pooled connections also expire by wall clock, so a connection idle across a VM suspension
-  is not reused after its peer closed it. [#1276](https://github.com/obeli-sk/obelisk/pull/1276)
-- *(gc)* A sweep moves on from a tombstoned tree with locked executions instead of busy-looping until
-  the lock clears. [#1272](https://github.com/obeli-sk/obelisk/pull/1272)
-- *(gc)* Active cron trackers no longer use up retention count slots or show up as blocked.
-  [#1254](https://github.com/obeli-sk/obelisk/pull/1254)
-- *(gc)* Successful periodic garbage collection system events use DEBUG severity.
-  [#1273](https://github.com/obeli-sk/obelisk/pull/1273)
-- *(sqlite)* Periodic GC drains free database pages in bounded incremental vacuum batches
-  instead of reclaiming only 100 pages per sweep, reducing delays after large deletions.
-  [#1273](https://github.com/obeli-sk/obelisk/pull/1273)
-- *(sqlite)* Deployment age retention compares consistent `inactive_at` timestamps; existing values
-  are normalized by the migration. [#1262](https://github.com/obeli-sk/obelisk/pull/1262)
-- *(postgres)* Idle polling uses indexes, keeping its cost bounded as execution history grows.
-  [#1251](https://github.com/obeli-sk/obelisk/pull/1251)
-- *(db)* Maintenance queries align with their indexes in both backends, adding missing indexes and
-  removing redundant ones. [#1251](https://github.com/obeli-sk/obelisk/pull/1251)
-
-## [0.43.0-rc.15](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.14...v0.43.0-rc.15)
-
-This release candidate bounds SQLite polling cost as execution history grows and improves
-outbound HTTP connection reuse.
-
-### Changed
-
-- *(http)* Requests sent immediately after reading a response body can reuse the pooled
-  connection while it finishes its previous exchange, avoiding an unnecessary new connection.
-  [#1247](https://github.com/obeli-sk/obelisk/pull/1247)
-
-### Fixed
-
-- *(sqlite)* Idle polling uses indexes for pending executions and cancellation checks,
-  keeping its cost bounded as execution history grows.
-  [#1248](https://github.com/obeli-sk/obelisk/pull/1248)
-
-### Removed
-
-- *(docker)* The `ubuntu-litestream` and `ubuntu-litestream-embedded` image variants are no
-  longer published. [#1249](https://github.com/obeli-sk/obelisk/pull/1249)
-
-## [0.43.0-rc.14](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.13...v0.43.0-rc.14)
-
-This release candidate fixes stalls in activities that wait on outbound HTTP.
-
-### Fixed
-
-- *(v8)* A cancelled or timed-out V8 activity awaiting `fetch` stops immediately instead of
-  running until the request finishes. [#1243](https://github.com/obeli-sk/obelisk/pull/1243)
-- *(http)* Pooled connections run on the server runtime instead of a native V8 isolate's
-  runtime. A Rust activity reusing a connection created by a V8 webhook can now make
-  progress while the webhook waits for it, avoiding activity timeouts and retries.
-  [#1242](https://github.com/obeli-sk/obelisk/pull/1242)
-
-## [0.43.0-rc.13](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.12...v0.43.0-rc.13)
-
-This release candidate adds a deployment digest command, lets deployment submits finish
-after the client disconnects, and extends the V8 `URL` and `URLSearchParams` support.
-
-### Added
-
-- *(cli)* `obelisk deployment digest [PATH|ID]` prints the content digest of a deployment
-  TOML or of an existing deployment, so tooling can skip resubmitting content that is
-  already active. [#1240](https://github.com/obeli-sk/obelisk/pull/1240)
-- *(v8)* `URLSearchParams` accepts record and pair-list initializers, `URL` supports the
-  `search` and `hash` setters, and `new URL(relative, base)` resolves against the base and
-  removes dot segments. [#1237](https://github.com/obeli-sk/obelisk/pull/1237)
-
-### Changed
-
-- *(server)* A deployment submit over the web API keeps compiling and persisting after the
-  client disconnects or times out. Resubmitting the same deployment ID while it is in flight
-  waits for it instead of failing as busy. [#1239](https://github.com/obeli-sk/obelisk/pull/1239)
-- *(db)* Backtrace source mappings are written in a single transaction during deployment
-  submit and server startup. [#1238](https://github.com/obeli-sk/obelisk/pull/1238)
-
-## [0.43.0-rc.12](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.11...v0.43.0-rc.12)
-
-This release candidate makes native V8 the default JS runtime, bounds the WASM cache and
-reclaims SQLite space during GC, and keeps cron registration independent of execution history.
-
-### Added
-
-- *(cli)* `obelisk execution submit --follow-logs --show-derived` also streams logs of child
-  (derived) executions, prefixed with their execution ID.
-  [#1226](https://github.com/obeli-sk/obelisk/pull/1226)
-- *(js)* Boa and V8 support `crypto.subtle.digest` with SHA-256, SHA-384, and SHA-512.
-  [#1227](https://github.com/obeli-sk/obelisk/pull/1227)
-- *(server)* Periodic GC evicts least recently used artifacts from the WASM cache, including
-  JS, exec scripts and VM bundles, while protecting active and prepared deployments across
-  processes sharing the cache. Configure its soft limit with `wasm.cache_max_size.mib` in
-  `server.toml` (default 256); eviction targets 70% of the limit.
-  [#1230](https://github.com/obeli-sk/obelisk/pull/1230)
-
-### Changed
-
-- *(js)* Native V8 is now the default JS runtime. Set `OBELISK_JS_RUNTIME=boa-wasm` to keep
-  running JS components on Boa compiled to WASM.
-  [#1229](https://github.com/obeli-sk/obelisk/pull/1229)
-- *(cron)* Cron registration persists independently of execution history, so GC of an
-  `@once` tracker cannot cause resubmission. Recurring trackers roll over at a 1,000-event
-  watermark, allowing GC of their old history while preserving overlap checks. Existing
-  deterministic trackers are adopted on startup and subsequent deployment switches.
-  [#1234](https://github.com/obeli-sk/obelisk/pull/1234)
-- *(sqlite)* Databases use incremental auto-vacuum, and periodic GC reclaims up to 100 free
-  pages per sweep. Existing databases are converted once at startup with a full `VACUUM`,
-  which can increase startup time and requires additional temporary disk space.
-  [#1233](https://github.com/obeli-sk/obelisk/pull/1233)
-- *(sqlite)* Prepared statements with a bound `LIMIT` are no longer recompiled on every
-  execution, cutting an idle server's CPU usage.
-  [#1235](https://github.com/obeli-sk/obelisk/pull/1235)
-- *(http)* The outbound HTTP pool honors the server's `Keep-Alive: timeout` hint, expiring idle
-  connections one second early so requests do not race the server closing them. Without a
-  hint, `outbound_http_pool.idle_timeout` now defaults to 4 seconds instead of 90.
-  [#1228](https://github.com/obeli-sk/obelisk/pull/1228)
-- *(server)* The Wasmtime codegen cache soft limit defaults to 256 MiB instead of 512 MiB
-  and is configurable with `wasm.codegen_cache.max_size.mib` in `server.toml`.
-  [#1230](https://github.com/obeli-sk/obelisk/pull/1230)
-
-### Fixed
-
-- *(sqlite)* Pool shutdown waits for connection cleanup and the final WAL checkpoint
-  before reporting completion. [#1234](https://github.com/obeli-sk/obelisk/pull/1234)
-- *(gc)* Deployment retention processes multiple deployments with execution trees per batch
-  and reports remaining work correctly. Blocked deployments and protected execution trees
-  are skipped, with continuation cursors allowing periodic GC to reach newer eligible
-  records even when blockers fill a batch. [#1231](https://github.com/obeli-sk/obelisk/pull/1231)
-- *(gc)* Execution retention dry runs report unfinished trees belonging to the active
-  deployment as blocked instead of counting them as deletable.
-  [#1231](https://github.com/obeli-sk/obelisk/pull/1231)
-- *(deployment)* Deployment retention preserves the last-good checkpoint even when its
-  deployment is inactive, keeping it available for rollback.
-  [#1230](https://github.com/obeli-sk/obelisk/pull/1230)
-
-## [0.43.0-rc.11](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.10...v0.43.0-rc.11)
-
-This release candidate streams `fetch` response bodies in JS activities, uploads deployment
-files one request at a time, and can persist webhook executions that send outbound HTTP
-requests.
-
-### Added
-
-- *(js)* JS activity `fetch` (Boa and V8) resolves once headers arrive and exposes
-  `Response.body` as a `ReadableStream`, like JS webhooks. V8 `Headers` gains `getSetCookie()`.
-  Logs written during a V8 `fetch` are kept and parallel fetches run concurrently.
-  [#1219](https://github.com/obeli-sk/obelisk/pull/1219)
-- *(deployment)* `PUT /v1/files/{digest}` uploads a single deployment file. The CLI uploads each
-  file the server reports missing in its own request, then resubmits the manifest, falling back
-  to the multipart submit on older servers. Uploaded files not yet referenced by a deployment
-  are kept for `maintenance.gc.upload_grace_period` (default 1 hour).
-  [#1220](https://github.com/obeli-sk/obelisk/pull/1220)
-- *(cli)* `--verbose` traces elapsed time for direct API commands and logs the path, size and
-  digest of each uploaded file. [#1220](https://github.com/obeli-sk/obelisk/pull/1220)
-- *(webhook)* Setting `webhooks.persist_on_outbound_http = true` in `server.toml` also persists a
-  webhook execution when it sends an outbound HTTP request, so its HTTP client traces are kept.
-  It is off by default as it costs a database write per such execution. The `Created` event's
-  metadata records the incoming request as `http:method` and `http:uri` (absolute URL including
-  the query), and `created_at` is the time the request was received. The `Finished` event gains
-  `http_response` with the response status, or the error when the webhook produced no response.
-  [#1223](https://github.com/obeli-sk/obelisk/pull/1223),
-  [#1224](https://github.com/obeli-sk/obelisk/pull/1224)
-
-### Changed
-
-- **Breaking:** *(js)* V8 JS activity `response.headers` is a `Headers` object instead of a
-  `Map`: `get` returns `null` for a missing name and there is no `size`.
-  [#1219](https://github.com/obeli-sk/obelisk/pull/1219)
-- *(api)* `POST /v1/executions/status/batch` skips missing executions instead of failing the
-  whole batch. With `follow=true` the first event is always sent, even when empty, and
-  executions that disappear are dropped. [#1218](https://github.com/obeli-sk/obelisk/pull/1218)
-
-## [0.43.0-rc.10](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.9...v0.43.0-rc.10)
-
-This release candidate streams webhook response bodies from WASIp3 and JS webhooks, pools
-outbound HTTP connections, adds follow streams to the execution responses, logs and events
-endpoints, and fixes record parameters of JS activities and workflows.
-
-### Added
-
-- *(webhook)* WASIp3 webhooks send the response as soon as the guest produces headers and
-  stream the body, so SSE and other incremental responses arrive as they are written.
-  [#1209](https://github.com/obeli-sk/obelisk/pull/1209)
-- *(js)* JS webhooks (Boa and V8) can return a `Response` over a `ReadableStream`, forward a
-  `fetch` response body, or return a `fetch` response directly; chunks are sent as they are
-  enqueued. `fetch` resolves on headers and exposes `Response.body` as a stream. V8 responses
-  gain `bytes()` and `arrayBuffer()`, and `TextDecoder` supports `{ stream: true }`.
-  [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
-- *(http)* Outbound HTTP connections of activities and webhooks are pooled per scheme, host
-  and port. Configure with `[outbound_http_pool]` in `server.toml`: `max_idle_per_host`
-  (default `16`, `0` disables pooling) and `idle_timeout` (default 90 seconds).
-  [#1212](https://github.com/obeli-sk/obelisk/pull/1212)
-- *(api)* `GET /v1/executions/{id}/responses`, `/logs` and `/events-and-responses` accept
-  `follow=true` with `Accept: text/event-stream`, streaming pages until the execution finishes.
-  Reconnects resume through `Last-Event-ID`.
-  [#1214](https://github.com/obeli-sk/obelisk/pull/1214)
-- *(api)* `POST /v1/executions/status/batch` returns the status and `max_version` of up to 200
-  executions. With `follow=true` it streams changed statuses until every execution finished.
-  [#1214](https://github.com/obeli-sk/obelisk/pull/1214)
-- *(cli)* `--verbose` reports HTTP requests and response statuses; `obelisk cloud --verbose`
-  also prefixes requests and deploy steps with the time since the previous step.
-  [#1202](https://github.com/obeli-sk/obelisk/pull/1202),
-  [#1215](https://github.com/obeli-sk/obelisk/pull/1215)
-- *(api)* The lifecycle API (server info, app policy, deployment switch) is described by an
-  authoritative OpenAPI document, with generated Rust and JavaScript clients.
-  [#1204](https://github.com/obeli-sk/obelisk/pull/1204),
-  [#1205](https://github.com/obeli-sk/obelisk/pull/1205),
-  [#1206](https://github.com/obeli-sk/obelisk/pull/1206)
-
-### Changed
-
-- **Breaking:** *(cli)* `cloud app reactivate` and `cloud app deactivate` are renamed to
-  `cloud app enable` and `cloud app disable`.
-  [#1213](https://github.com/obeli-sk/obelisk/pull/1213)
-- *(js)* V8 `fetch` responses report the canonical `statusText` for the status code, matching
-  Boa and WASM components. [#1211](https://github.com/obeli-sk/obelisk/pull/1211)
-- *(webhook)* `[webhooks] request_timeout` limits only the time until the response headers are
-  returned, for WASIp3 and V8 JS webhooks too (WASIp2 and Boa JS webhooks already worked this
-  way). A streaming body is not limited; a client disconnect ends a V8 stream and finishes the
-  execution successfully. [#1209](https://github.com/obeli-sk/obelisk/pull/1209),
-  [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
-- *(cli)* `cloud app deploy` no longer prompts for public environment variables bound to
-  `[cloud.integrations]`, matching `new`, `fill` and `apply`.
-  [#1201](https://github.com/obeli-sk/obelisk/pull/1201)
+  [#1433](https://github.com/obeli-sk/obelisk/pull/1433)
+- *(build)* Wasmtime 51.0.0, wasm-tools 0.263, Boa `1.0.0-obeli-sk.14`, Rust 1.100.0, zig 0.17
+  and cargo-zigbuild 0.24.1 for cross builds, improved ARM GNU loader selection, and updated Rust
+  dependencies and JS runtimes. [#1133](https://github.com/obeli-sk/obelisk/pull/1133)
+  [#1172](https://github.com/obeli-sk/obelisk/pull/1172)
+  [#1238](https://github.com/obeli-sk/obelisk/pull/1238)
+  [#1325](https://github.com/obeli-sk/obelisk/pull/1325)
+  [#1334](https://github.com/obeli-sk/obelisk/pull/1334)
+  [#1343](https://github.com/obeli-sk/obelisk/pull/1343)
+  [#1344](https://github.com/obeli-sk/obelisk/pull/1344)
+  [#1355](https://github.com/obeli-sk/obelisk/pull/1355)
+  [#1358](https://github.com/obeli-sk/obelisk/pull/1358)
+  [#1360](https://github.com/obeli-sk/obelisk/pull/1360)
+  [#1376](https://github.com/obeli-sk/obelisk/pull/1376)
+  [#1380](https://github.com/obeli-sk/obelisk/pull/1380)
+  [#1395](https://github.com/obeli-sk/obelisk/pull/1395)
+  [#1396](https://github.com/obeli-sk/obelisk/pull/1396)
+  [#1402](https://github.com/obeli-sk/obelisk/pull/1402)
+  [#1410](https://github.com/obeli-sk/obelisk/pull/1410)
+  [#1424](https://github.com/obeli-sk/obelisk/pull/1424)
+  [#1425](https://github.com/obeli-sk/obelisk/pull/1425)
+  [#1443](https://github.com/obeli-sk/obelisk/pull/1443)
+  [#1446](https://github.com/obeli-sk/obelisk/pull/1446)
 
 ### Deprecated
 
+- *(api)* `GET /v1/admin/node-run-id`, `GET /v1/app-config` and `GET /v1/app-config-digest` will
+  be removed after 0.43. Read `node_run_id` and `app_config_digest` from `GET /v1/info`, and the
+  policy from `GET /v1/app-policy`. [#1143](https://github.com/obeli-sk/obelisk/pull/1143)
+  [#1187](https://github.com/obeli-sk/obelisk/pull/1187)
 - *(api)* `GET /v1/execution-id` (generate IDs locally, e.g. `obelisk generate execution-id`)
   and `GET /v1/deployment-id` (use `deployment_id` from `GET /v1/info`).
   [#1203](https://github.com/obeli-sk/obelisk/pull/1203)
-
-### Fixed
-
-- *(js)* Record parameters of Boa JS activities and workflows are parsed as JSON instead of
-  being evaluated as JS source. [#1207](https://github.com/obeli-sk/obelisk/pull/1207),
-  [#1208](https://github.com/obeli-sk/obelisk/pull/1208)
-- *(js)* Non-ASCII HTTP header bytes are preserved in JS `fetch` responses.
-  [#1207](https://github.com/obeli-sk/obelisk/pull/1207)
-- *(js)* V8 JS activities and webhooks finish once the function or handler settles instead of
-  waiting for orphaned timers and abandoned fetches.
-  [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
-- *(js)* Boa JS activities and webhooks run async jobs queued by microtasks without waiting for
-  the next timer, so `Promise.race` timeouts around `fetch` fire.
-  [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
-
-## [0.43.0-rc.9](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.8...v0.43.0-rc.9)
-
-This release candidate skips overlapping cron executions by default, accepts HTTP/2 on webhook
-listeners, adds cloud integration bindings and staged configuration revisions, and fixes workflow
-lock extension with short lock expiries.
-
-### Added
-
-- *(cron)* `overlap` setting on `[[cron]]`: `skip` (default) skips a tick while the previously
-  scheduled execution is not finished, `allow` keeps the previous behavior.
-  [#1191](https://github.com/obeli-sk/obelisk/pull/1191)
-- *(webhook)* Webhook listeners accept HTTP/2 alongside HTTP/1.1.
-  [#1197](https://github.com/obeli-sk/obelisk/pull/1197)
-- *(config)* `[cloud.integrations]` binds cloud-provided values to environment-backed
-  `[public_env]` declarations. Cloud fill skips these values; required values must be set
-  explicitly for local runs. [#1198](https://github.com/obeli-sk/obelisk/pull/1198)
-- *(cli)* `cloud app status` shows staged and applied configuration revisions and compares
-  a readable local `app.toml` with the staged configuration through the provisioner.
-  [#1196](https://github.com/obeli-sk/obelisk/pull/1196)
-
-### Changed
-
-- **Breaking:** *(cron)* Crons no longer start a new execution while the previous one is
-  unfinished. Set `overlap = "allow"` to restore overlapping runs.
-  [#1191](https://github.com/obeli-sk/obelisk/pull/1191)
-- *(cli)* Cloud configuration comparisons use the provisioner, and `cloud app apply` and
-  `deploy` apply a staged configuration revision instead of sending the configuration inline.
-  [#1196](https://github.com/obeli-sk/obelisk/pull/1196)
-- *(cli)* Cloud app names starting with `system-` or `integrations-` are reserved.
-  [#1198](https://github.com/obeli-sk/obelisk/pull/1198)
-- *(config)* Outbound HTTP `url_prefix` preserves trailing slashes when matching. A bare
-  origin still matches any path. [#1189](https://github.com/obeli-sk/obelisk/pull/1189)
+- *(api)* `POST /v1/deployments`, as its retries create duplicate deployments. Use
+  `PUT /v1/deployments/{deployment_id}` with a client-generated ID. Multipart
+  `PUT /v1/deployments/{deployment_id}` requests are deprecated too: upload the files referenced
+  by the deployment to `PUT /v1/files/{digest}`, then submit the deployment as JSON.
+  [#1298](https://github.com/obeli-sk/obelisk/pull/1298)
+  [#1316](https://github.com/obeli-sk/obelisk/pull/1316)
+- *(config)* The 0.42 byte-count size keys are accepted with a deprecation warning; use the
+  unit-keyed form. The per-workflow `lock_extension_leeway` is accepted with a warning and
+  ignored. The `--empty` flag remains an alias of `--empty-deployment`.
+  [#1194](https://github.com/obeli-sk/obelisk/pull/1194)
+  [#1366](https://github.com/obeli-sk/obelisk/pull/1366)
+  [#1382](https://github.com/obeli-sk/obelisk/pull/1382)
 
 ### Fixed
 
 - *(workflow)* Automatic lock extension runs after half of `exec.lock_expiry` has elapsed,
-  preventing repeated lock events with short expiries and during replay. The old
-  `lock_extension_leeway` setting is accepted with a warning and ignored.
+  preventing repeated lock events with short expiries and during replay.
   [#1194](https://github.com/obeli-sk/obelisk/pull/1194)
-- *(cli)* `cloud app apply` requests the deployment ID as JSON from the app API.
-  [#1190](https://github.com/obeli-sk/obelisk/pull/1190)
-
-## [0.43.0-rc.8](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.7...v0.43.0-rc.8)
-
-This release candidate removes the deprecated gRPC API, adds URL prefix rules for outbound HTTP,
-persists atomic app checkpoints, makes cloud app apply and fill explicit, and adds
-`/v1/app-policy`.
-
-### Added
-
-- *(config)* Outbound HTTP rules in `app.toml` and deployments accept `url_prefix` with an optional
-  `url_regex_suffix` instead of `pattern` and `request_url_regex`. Environment variables expand
-  before the prefix is regex-escaped. [#1178](https://github.com/obeli-sk/obelisk/pull/1178)
-- *(api)* `GET /v1/app-policy` returns the running app policy as JSON, or as TOML with
-  `Accept: application/toml`. [#1187](https://github.com/obeli-sk/obelisk/pull/1187)
-- *(server)* The server persists the last successfully activated app config and deployment as one
-  checkpoint. `server checkpoint` prints it without starting the server. `server run` and
-  `server verify` accept `--deployment-id` to select an existing deployment.
-  `GET /v1/info` includes `app_env_prefix`. [#1182](https://github.com/obeli-sk/obelisk/pull/1182)
-
-### Changed
-
-- **Breaking:** *(api)* The deprecated gRPC and gRPC-web API and `proto/obelisk.proto` are removed.
-  Use the REST API on the same `api.listening_addr`. OTLP trace export over gRPC is unaffected.
-  [#1184](https://github.com/obeli-sk/obelisk/pull/1184)
-- **Breaking:** *(cli)* `cloud app start` and `cloud app stop` are renamed to `cloud app reactivate`
-  and `cloud app deactivate`. `cloud app apply` sends the app config and the enqueued (or active)
-  deployment explicitly. [#1182](https://github.com/obeli-sk/obelisk/pull/1182)
-- **Breaking:** *(cli)* Missing required env vars and secrets fail in the client. `cloud app new`,
-  `deploy` and `apply` take `--fill` or `--fill-non-interactive`; `cloud app fill` takes
-  `--non-interactive`. `fill` and `apply` prompt or fail when `./app.toml` differs from the staged
-  config unless `--staged` is passed. [#1182](https://github.com/obeli-sk/obelisk/pull/1182)
-- *(cli)* `cloud token new` saves a server-issued credential to a new private
-  `--token-file`. Token names are unique per account until revoked; a lost creation
-  response requires revoking the inaccessible token before creating a replacement.
-  [#1181](https://github.com/obeli-sk/obelisk/pull/1181)
-- *(webui)* Embedded Web UI updated to 2026-10-22. [#1183](https://github.com/obeli-sk/obelisk/pull/1183)
-
-### Deprecated
-
-- *(api)* `GET /v1/app-config` and `GET /v1/app-config-digest` are deprecated and will be removed
-  after 0.43. Use `GET /v1/app-policy` for the policy and read `app_config_digest` from
-  `GET /v1/info`. [#1187](https://github.com/obeli-sk/obelisk/pull/1187)
-
-## [0.43.0-rc.7](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.6...v0.43.0-rc.7)
-
-This release candidate resolves internal public environment entries from the server's own
-endpoints, derives cloud app endpoints locally, defaults the cloud API to the production
-control plane, and makes API token configuration static until restart. Cloud app names are now
-limited to 4-20 characters.
-
-### Added
-
-- *(config)* App public environment entries can use `type = "internal"` with
-  `source = "api-url"` or `source = "webui-url"`. These required values ignore
-  process environment overrides and resolve from the server listeners. Set
-  `webui.public_url` for browser links behind a proxy. Cloud fill skips internal entries.
-  [#1176](https://github.com/obeli-sk/obelisk/pull/1176)
-- *(cli)* `--apps-domain` (`OBELISK_CLOUD_APPS_DOMAIN`, default `obelisk.works`) sets the domain
-  shared by all Obelisk cloud apps. `cloud app endpoint` and the commands that connect directly
-  to an app derive `<app>.<domain>`, `api--<app>.<domain>` and `webui--<app>.<domain>` locally
-  instead of querying the control plane. [#1175](https://github.com/obeli-sk/obelisk/pull/1175)
-
-### Changed
-
-- *(auth)* API token hashes in `server.toml` are loaded at startup and require a
-  restart to change. Removed live token-file reload and its loaded/changed system events.
-  OIDC signing-key refresh remains supported. [#1173](https://github.com/obeli-sk/obelisk/pull/1173)
-- *(cli)* Cloud app names must be 4-20 characters without double hyphens and are unique within
-  each cloud environment. When the name is taken, interactive `cloud app deploy` offers an
-  alternative and saves it to `app.toml` if the original name came from there; noninteractive
-  and JSON commands return a conflict error. [#1175](https://github.com/obeli-sk/obelisk/pull/1175)
-- *(cli)* `--api-url` (`OBELISK_CLOUD_API_URL`) defaults to `https://cloud.obeli.sk`.
-  [#1175](https://github.com/obeli-sk/obelisk/pull/1175)
-- *(cli)* `cloud app deploy` prints shorter progress lines.
-  [#1175](https://github.com/obeli-sk/obelisk/pull/1175)
-- *(cli)* `cloud app env set`, `secrets set` and `fill` accept configuration names starting
-  with `OBELISK_`. [#1170](https://github.com/obeli-sk/obelisk/pull/1170)
-- *(deps)* Wasmtime 49.0.4. [#1172](https://github.com/obeli-sk/obelisk/pull/1172)
-
-## [0.43.0-rc.6](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.5...v0.43.0-rc.6)
-
-This release candidate adds internal secrets carrying the server's startup API token, lets the
-server read app environment from prefixed process variables, and sets `Response.statusText` in
-V8 `fetch`.
-
-### Added
-
-- *(config)* `type = "internal"` secrets in `app.toml` resolve to the generated startup API
-  token, granting full API access to components they are exposed to. The value rotates on every
-  restart. Internal secrets require an enabled authenticated API and reject `optional`.
-  `cloud app fill` skips them. Secrets without a `type` remain env-backed (`type = "env"`).
-  [#1168](https://github.com/obeli-sk/obelisk/pull/1168)
-- *(config)* `app_env_prefix` in `server.toml` is prepended to the process environment names
-  read for app public env and env-backed secrets. When set, lookups never fall back to the
-  unprefixed names. The default empty prefix keeps same-name lookup.
-  [#1168](https://github.com/obeli-sk/obelisk/pull/1168)
-
-### Fixed
-
-- *(v8)* `fetch` in activities and webhooks sets `Response.statusText` to the received HTTP/1
-  reason phrase (custom or empty phrases pass through, `""` for HTTP/2 and later). A webhook
-  `Response` accepts `options.statusText`, validated as a reason phrase, and sends a non-empty one
-  as the reply's reason phrase. [#1166](https://github.com/obeli-sk/obelisk/pull/1166)
-
-## [0.43.0-rc.5](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.4...v0.43.0-rc.5)
-
-This release candidate reorganizes the `cloud` commands around `cloud app`, adds cloud tokens,
-project publishing and interactive configuration, makes a URL health dashboard the default
-starter app, and updates the Web UI. App names are now limited to 4-25 characters.
-
-### Added
-
-- *(cli)* `cloud token new`, `list`, `get`, and `revoke` manage cloud bearer tokens. New tokens
-  are generated by the client, persisted to `--token-file` before registration so a retry can
-  reuse them, and default to account-wide access including future apps; narrow it with `--scope`.
-  [#1154](https://github.com/obeli-sk/obelisk/pull/1154),
-  [#1157](https://github.com/obeli-sk/obelisk/pull/1157)
-- *(cli)* `cloud app deploy` publishes the local project: it creates or configures the app,
-  submits the deployment and activates it. It fails on missing required values unless `--fill`
-  is passed. [#1159](https://github.com/obeli-sk/obelisk/pull/1159)
-- *(config)* `[cloud] memory_mb` in `app.toml` sets the cloud VM memory; omitting it uses the
-  cloud default. [#1158](https://github.com/obeli-sk/obelisk/pull/1158)
-- *(cli)* `cloud app endpoint` shows the API, webhook, and Web UI URLs; `endpoint api`,
-  `webhook`, or `webui` prints one of them. Deployment, execution, component, and admin
-  commands connect directly to the app's API.
-  [#1154](https://github.com/obeli-sk/obelisk/pull/1154)
-- *(cli)* Lifecycle and configuration commands under `cloud app` accept `--command-id` so a
-  retried command is executed once.
-  [#1152](https://github.com/obeli-sk/obelisk/pull/1152)
-- *(cli)* API requests send an `obelisk/<version>` User-Agent.
-  [#1161](https://github.com/obeli-sk/obelisk/pull/1161)
-
-### Changed
-
-- **Breaking:** *(config)* App names must be 4-25 characters (lowercase ASCII letters, digits,
-  or interior hyphens). 0.42 accepted 1-63 characters. Local and cloud apps share this rule.
-  [#1162](https://github.com/obeli-sk/obelisk/pull/1162)
-- *(cli)* `obelisk generate new` creates a dashboard that checks URLs in parallel through a typed
-  workflow and a retried activity, linking each execution to the Web UI (`WEBUI_URL`, defaulting
-  to port 8080 on the page's host). The previous starter is available via `--template minimal`.
-  [#1160](https://github.com/obeli-sk/obelisk/pull/1160)
-- *(cli)* `cloud deployment`, `execution`, `component`, and `admin` moved under `cloud app`, and
-  `--app` is now an option of `cloud app`. `cloud app update` is renamed to `cloud app stage`.
-  [#1157](https://github.com/obeli-sk/obelisk/pull/1157),
-  [#1159](https://github.com/obeli-sk/obelisk/pull/1159)
-- *(cli)* `cloud` commands print concise human-readable results by default. `--json` prints
-  machine-readable output and `--verbose` adds metadata and diagnostics.
-  [#1154](https://github.com/obeli-sk/obelisk/pull/1154),
-  [#1157](https://github.com/obeli-sk/obelisk/pull/1157)
-- *(cli)* `cloud app fill` is interactive and requires a terminal. For each declared env var and
-  secret it shows the cloud and process environment state and offers to skip, take the
-  environment value, or type one. Set values are never replaced by default, and planned changes
-  are confirmed before staging. `cloud app apply` respects the app's intended running state, and
-  `cloud app status` suggests `apply` when the app or its VM differs from it.
-  [#1159](https://github.com/obeli-sk/obelisk/pull/1159)
-
-### Fixed
-
+- *(executor)* An activity run interrupted by a deployment switch or server shutdown consumes a
+  retry, so `max_retries` is respected. Previously the execution was unlocked and ran again
+  without counting the attempt; with no retries left it now finishes as an execution failure.
+  [#1351](https://github.com/obeli-sk/obelisk/pull/1351)
+- *(js)* The aarch64 release binaries no longer crash with a segmentation fault when creating the
+  first V8 isolate, which affected 0.42.0 with `OBELISK_JS_RUNTIME=v8`.
+  [#1456](https://github.com/obeli-sk/obelisk/pull/1456)
+- *(js)* A cancelled or timed-out V8 activity awaiting `fetch` stops immediately instead of
+  running until the request finishes. V8 JS activities and webhooks finish once the function or
+  handler settles instead of waiting for orphaned timers and abandoned fetches.
+  [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
+  [#1243](https://github.com/obeli-sk/obelisk/pull/1243)
+- *(js)* Boa JS activities and webhooks run async jobs queued by microtasks without waiting for
+  the next timer, so `Promise.race` timeouts around `fetch` fire.
+  [#1210](https://github.com/obeli-sk/obelisk/pull/1210)
+- *(js)* Record parameters of Boa JS activities and workflows are parsed as JSON instead of
+  being evaluated as JS source, and non-ASCII HTTP header bytes are preserved in JS `fetch`
+  responses. [#1207](https://github.com/obeli-sk/obelisk/pull/1207)
+  [#1208](https://github.com/obeli-sk/obelisk/pull/1208)
+- *(webhook)* A V8 webhook records `Finished` when the client disconnects before the response
+  head or the request times out, and sees route parameters in `process.env`, as Boa and WASM
+  webhooks do. [#1431](https://github.com/obeli-sk/obelisk/pull/1431)
+  [#1434](https://github.com/obeli-sk/obelisk/pull/1434)
+- *(cron)* A newly registered cron waits for its first occurrence instead of submitting on deploy;
+  `@once` still submits immediately. [#1282](https://github.com/obeli-sk/obelisk/pull/1282)
+- *(sqlite)* Full-database writes return HTTP `507` instead of `503`. Executors back off after
+  failed ticks instead of spinning and repeatedly logging errors. The server can start against
+  a full database despite failed audit, deployment refresh or cron registration writes, allowing
+  retention to free space. Batched transactions restart after SQLite rolls back a physical
+  transaction, preventing partial writes from subsequent failed operations.
+  [#1333](https://github.com/obeli-sk/obelisk/pull/1333)
+- *(deployment)* Deployment WASM blobs are written to the cache atomically. A full disk
+  previously left a truncated blob that failed every later deployment with a content digest
+  mismatch; an existing corrupt blob is now replaced.
+  [#1348](https://github.com/obeli-sk/obelisk/pull/1348)
+- *(db)* Idle polling uses indexes for pending executions and cancellation checks in both
+  backends, keeping its cost bounded as execution history grows. Maintenance queries align with
+  their indexes, adding missing indexes and removing redundant ones.
+  [#1248](https://github.com/obeli-sk/obelisk/pull/1248)
+  [#1251](https://github.com/obeli-sk/obelisk/pull/1251)
+- *(sqlite)* Pool shutdown waits for connection cleanup and the final WAL checkpoint before
+  reporting completion. [#1234](https://github.com/obeli-sk/obelisk/pull/1234)
+- *(api)* Listing executions no longer drops or repeats those sharing a timestamp at page
+  boundaries. `GET /v1/executions` returns an opaque `cursor` per item for the new `order`
+  parameter; bare timestamp and execution ID cursors are still accepted.
+  [#1261](https://github.com/obeli-sk/obelisk/pull/1261)
+- *(gc)* Deployment retention processes multiple deployments with execution trees per batch and
+  reports remaining work correctly, skipping blocked deployments and protected execution trees.
+  Execution retention dry runs report unfinished trees of the active deployment as blocked. A
+  sweep moves on from a tombstoned tree with locked executions instead of busy-looping. Deployment
+  age retention compares consistent `inactive_at` timestamps.
+  [#1231](https://github.com/obeli-sk/obelisk/pull/1231)
+  [#1262](https://github.com/obeli-sk/obelisk/pull/1262)
+  [#1272](https://github.com/obeli-sk/obelisk/pull/1272)
 - *(admin)* System events are listed by creation time. Events created within the same
   millisecond were ordered randomly, and the `created_from`/`created_to` bounds now apply to the
   creation time. [#1163](https://github.com/obeli-sk/obelisk/pull/1163)
-
-## [0.43.0-rc.4](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.3...v0.43.0-rc.4)
-
-This release candidate accepts backtrace sources on WASM activities, fixes API token-hash
-reloads when an app config is given, and updates the Web UI.
-
-### Added
-
-- *(deployment)* `activity_wasm` components accept `backtrace.sources`, so their sources can be
-  viewed with the component. Activity backtraces are not captured yet.
-  [#1149](https://github.com/obeli-sk/obelisk/pull/1149)
-
-### Fixed
-
-- *(auth)* API token-hash reloads now watch the `server.toml` passed via `--server-config`.
-  In 0.43.0-rc.3 they watched the app config instead, so `api.token_hashes` changes were ignored.
-  [#1148](https://github.com/obeli-sk/obelisk/pull/1148)
-
-## [0.43.0-rc.3](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.2...v0.43.0-rc.3)
-
-This release candidate adds live API token-hash reloads, replaces the app-name endpoint with
-server information, and updates the Web UI and Wasmtime.
-
-### Added
-
-- *(auth)* Reload `api.token_hashes` from the configured `server.toml` about once per second,
-  including atomic file replacements. Invalid or missing files retain the last valid set.
-  Empty lists revoke all configured hashes while preserving startup tokens, explicit
-  CLI/environment tokens, OIDC verification, and already authenticated streams.
-  `api.token_hashes_loaded` and `api.token_hashes_changed` system events acknowledge the
-  normalized set with its SHA-256 fingerprint and count; failed event writes are retried.
-  [#1144](https://github.com/obeli-sk/obelisk/pull/1144)
-- *(api)* `GET /v1/info` returns the app name, Obelisk version, current deployment ID, node run ID,
-  app config digest, and server start time as JSON. `obelisk admin node-run-id` now uses it.
-  [#1143](https://github.com/obeli-sk/obelisk/pull/1143)
-
-### Deprecated
-
-- *(api)* `GET /v1/admin/node-run-id` is deprecated and will be removed after 0.43. Read
-  `node_run_id` from `GET /v1/info`.
-  [#1143](https://github.com/obeli-sk/obelisk/pull/1143)
-
-### Removed
-
-- *(api)* Removed `GET /v1/app-name` added in 0.43.0-rc.2. Read `app_name` from `GET /v1/info`.
-  [#1143](https://github.com/obeli-sk/obelisk/pull/1143)
-
-## [0.43.0-rc.2](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.1...v0.43.0-rc.2)
-
-This release candidate adds OIDC API authentication and an app-name endpoint, and updates
-the Web UI.
-
-### Added
-
-- *(auth)* The API accepts OIDC ID tokens from issuers trusted in `api.oidc`, such as Fly.io
-  machine tokens. Each entry requires an `issuer`, an `audience`, and exact `claims` matches.
-  Signing keys are fetched via OIDC discovery. Static tokens are unaffected.
-  [#1140](https://github.com/obeli-sk/obelisk/pull/1140)
-- *(api)* `GET /v1/app-name` returns the configured app name as plain text or JSON.
-  [#1138](https://github.com/obeli-sk/obelisk/pull/1138)
-
-## [0.43.0-rc.1](https://github.com/obeli-sk/obelisk/compare/v0.42.0...v0.43.0-rc.1)
-
-This release candidate adds caller-supplied execution IDs for typed schedules, cloud management
-commands, and scoped app-policy repairs. CLI commands separate machine-readable stdout from
-human-readable stderr and reuse unchanged deployments. Review the breaking verification, API,
-and authentication changes below before upgrading from 0.42.
-
-### Added
-
-- *(cli)* New `cloud` commands manage apps, policy, environment variables, and secrets, and proxy
-  deployment, execution, component, and admin commands through the cloud API. Select an app with
-  `--app`, `OBELISK_APP_NAME`, or `app_name` in `./app.toml`.
-  [#1128](https://github.com/obeli-sk/obelisk/pull/1128)
-- *(scheduling)* Typed `-schedule-with-id` extensions let webhooks and workflows supply a
-  top-level execution ID. The WIT packages are now `obelisk:types@6.1.0`,
-  `obelisk:workflow@7.1.0`, and `obelisk:webhook@7.1.0`. JavaScript typed schedules accept
-  `executionId` in their leading schedule object. Matching retries reuse the original execution;
-  different targets, parameters, or timing return a conflict. Relative timing compares the original offset
-  from creation, and retries never reschedule an execution.
-  [#1134](https://github.com/obeli-sk/obelisk/pull/1134)
-
-### Removed
-
-- **Breaking:** *(api)* Removed structured REST `text/plain` representations earlier than the
-  previously announced after-0.43 timeline. Use JSON for resources and actions. WIT, source
-  files, IDs, scalar app-config digests, execution-log streams, and SSE remain supported.
-  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
-
-- **Breaking:** *(webhook-js)* Removed automatic `__OBELISK_JS_SOURCE__` and
-  `__OBELISK_JS_FILE_NAME__` environment variables from Boa and V8 webhooks.
-  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
-
-- **Breaking:** *(api)* System-event retention requests must explicitly supply `dry_run`.
-  Omitting it is rejected without deleting events. gRPC behavior is unchanged.
-  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
-
-- **Breaking:** *(cli)* Removed compatibility defaults for replay measurements and public
-  environment classifications in responses from servers older than 0.42.
-  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
-
-- **Breaking:** *(cli)* Removed `server run --allow-unauthenticated-api`. Use `--no-auth`.
-  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
-- **Breaking:** *(auth)* Removed the `OBELISK__API__TOKEN` fallback. Use `OBELISK_API_TOKEN`,
-  `--api-token`, or server `api.token_hashes`.
-  [#1132](https://github.com/obeli-sk/obelisk/pull/1132)
-
-### Changed
-
-- *(cli)* Deployment `submit`, `apply`, and `enqueue` reuse the active deployment when its parsed
-  content and description match. Changing or removing the description creates a new deployment;
-  explicit deployment IDs are honored. [#1127](https://github.com/obeli-sk/obelisk/pull/1127)
-- *(cli)* Server commands and cloud policy commands discover `./app.toml` when `--app-config`
-  is omitted. Explicit configuration paths take precedence.
-  [#1131](https://github.com/obeli-sk/obelisk/pull/1131)
-- **Breaking:** *(cli)* `deployment verify` validates deployment components without loading app/server
-  policy or database state. App/server configuration, runtime availability, and repair flags are
-  now exclusive to `server verify`. Authored deployments reject generated `content_digest` and
-  `component_files` metadata; the CLI adds it during submission and removes it from exports.
-  [#1130](https://github.com/obeli-sk/obelisk/pull/1130)
-- *(cli)* `server verify` supports scoped `--fix-app-declarations`, `--fix-app-http-permissions`,
-  `--fix-app-exec-permissions`, and `--fix-app-secret-exposure` repairs. `--fix` applies all app
-  repairs, including HTTP secret replacements, exec approvals, and secret exposure grants.
-  Platform exec permissions require explicit `--fix-server-exec-permissions`. Repairs require
-  target configuration paths (including discovered `./app.toml`) and a deployment file,
-  preserve existing grants, and rerun verification. `--allow-unavailable-runtime-config` tolerates
-  missing values while still enforcing declarations and permissions during server verification.
-  [#1130](https://github.com/obeli-sk/obelisk/pull/1130),
-  [#1131](https://github.com/obeli-sk/obelisk/pull/1131)
-- **Breaking:** *(cli)* Human-readable listings, progress, and confirmations now go to stderr.
-  Stdout carries IDs, JSON, generated configuration, source content, and execution logs.
-  Scripts that capture human-readable output must read stderr or use `--json` for structured
-  results. This also applies to commands under `cloud`.
+- *(cli)* Deployment `apply` and `enqueue` print the deployment ID to stdout on success. Added
+  `--json` to deployment `submit`, `apply`, `enqueue`, and `list`, component `list`, and execution
+  `pause`, `unpause`, `cancel`, and `upgrade`.
   [#1129](https://github.com/obeli-sk/obelisk/pull/1129)
-- *(cli)* Execution JSON follow modes emit flushed NDJSON, one compact JSON object per line,
-  including submission responses, log records, and final results.
-  [#1129](https://github.com/obeli-sk/obelisk/pull/1129)
-- *(JS)* Updated Boa to `1.0.0-obeli-sk.14`.
-  [#1133](https://github.com/obeli-sk/obelisk/pull/1133)
-- *(WIT)* Components importing `obelisk:types@6.0.0`, `obelisk:workflow@7.0.0`, and
-  `obelisk:webhook@7.0.0` remain accepted alongside the new minor versions.
-  [#1134](https://github.com/obeli-sk/obelisk/pull/1134)
+- *(cli)* Generated starter and WIT files, and files written by `app pull` and `deployment pull`,
+  are flushed before the command continues, so an immediate reader no longer sees empty or
+  incomplete files. [#1375](https://github.com/obeli-sk/obelisk/pull/1375)
+  [#1452](https://github.com/obeli-sk/obelisk/pull/1452)
+- *(cli)* `generate token` omits the trailing newline when its output is not a terminal, so a
+  token redirected to a file or piped into a tool is used verbatim.
+  [#1407](https://github.com/obeli-sk/obelisk/pull/1407)
+- *(cli)* Corrected inaccurate and missing `--help` text.
+  [#1445](https://github.com/obeli-sk/obelisk/pull/1445)
 
-### Fixed
+### Security
 
-- *(cli)* Deployment `apply` and `enqueue` now print the deployment ID to stdout on success.
-  Added `--json` to deployment `submit`, `apply`, `enqueue`, and `list`, component `list`,
-  execution `pause`, `unpause`, `cancel`, and `upgrade`, and `cloud app endpoint`.
-  [#1129](https://github.com/obeli-sk/obelisk/pull/1129)
+- *(deps)* Wasmtime 50.0.3 fixes RUSTSEC-2026-0587, a WASI filesystem sandbox escape on Windows
+  through a drive-prefixed path component.
+  [#1392](https://github.com/obeli-sk/obelisk/pull/1392)
 
 ## [0.42.0](https://github.com/obeli-sk/obelisk/compare/v0.41.5...v0.42.0)
 
