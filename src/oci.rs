@@ -605,23 +605,24 @@ pub(crate) async fn prepare_wasm(
     wasm_path: &Path,
     metadata: &ComponentMetadataAnnotation,
     backtrace_sources: &BacktraceSources,
+    componentize: bool,
 ) -> anyhow::Result<PreparedImage> {
-    // Sanity check: Is it really a WASM Component?
-    let wasm_path = if WasmComponent::verify_wasm(wasm_path).is_err() {
-        // Attempt to convert the core module to a component
-        let output_parent = wasm_path
-            .parent()
-            .expect("direct parent of a file is never None");
-        let input_digest = calculate_sha256_file(wasm_path).await?;
-        WasmComponent::convert_core_module_to_component(wasm_path, &input_digest, output_parent)
-            .await?
-            .context("input file is not a WASM Component, and conversion from core module failed")?
-    } else {
-        wasm_path.to_path_buf()
-    };
-    let raw = tokio::fs::read(&wasm_path)
+    let mut raw = tokio::fs::read(wasm_path)
         .await
         .with_context(|| format!("cannot read {wasm_path:?}"))?;
+    if wasmparser::Parser::is_core_wasm(&raw) {
+        let converted = wit_component::ComponentEncoder::default()
+            .validate(true)
+            .module(&raw)
+            .and_then(wit_component::ComponentEncoder::encode)
+            .with_context(|| format!("cannot componentize {wasm_path:?}"))?;
+        // Without --componentize, conversion only validates server-side compatibility.
+        if componentize {
+            raw = converted;
+        }
+    } else {
+        WasmComponent::verify_wasm(wasm_path)?;
+    }
     prepare_wasm_raw(raw, metadata, backtrace_sources)
 }
 
@@ -1042,6 +1043,47 @@ mod tests {
         prepare_wasm_raw(component(custom), &metadata(env_var), &sources(source))
             .unwrap()
             .manifest_digest
+    }
+
+    #[tokio::test]
+    async fn wasm_push_only_uploads_converted_bytes_with_opt_in() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path();
+        let metadata = metadata("A");
+        let sources = sources("fn a");
+        let module = b"\0asm\x01\0\0\0";
+        std::fs::write(path, module).unwrap();
+        let image = prepare_wasm(path, &metadata, &sources, false)
+            .await
+            .unwrap();
+        assert_eq!(image.layers[0].data.as_ref(), module);
+        let image = prepare_wasm(path, &metadata, &sources, true).await.unwrap();
+        assert!(wasmparser::Parser::is_component(&image.layers[0].data));
+
+        let bytes = component(b"custom");
+        std::fs::write(path, &bytes).unwrap();
+        for componentize in [false, true] {
+            let image = prepare_wasm(path, &metadata, &sources, componentize)
+                .await
+                .unwrap();
+            assert_eq!(image.layers[0].data.as_ref(), bytes.as_slice());
+        }
+    }
+
+    #[tokio::test]
+    async fn wasm_push_rejects_non_componentizable_modules_in_both_modes() {
+        // (module (import "x" "f" (func))) has no matching WIT import.
+        let module = b"\0asm\x01\0\0\0\x01\x04\x01\x60\0\0\x02\x07\x01\x01x\x01f\0\0";
+        wasmparser::Validator::new().validate_all(module).unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), module).unwrap();
+        for componentize in [false, true] {
+            let error = prepare_wasm(file.path(), &metadata("A"), &sources("fn a"), componentize)
+                .await
+                .err()
+                .expect("conversion must fail before push");
+            assert!(error.to_string().contains("cannot componentize"));
+        }
     }
 
     #[test]

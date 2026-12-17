@@ -63,6 +63,7 @@ impl args::Component {
                 deployment,
                 location,
                 backtrace_sources,
+                componentize,
                 unless_same,
             } => {
                 push_component(
@@ -70,6 +71,7 @@ impl args::Component {
                     &deployment,
                     &location,
                     backtrace_sources,
+                    componentize,
                     unless_same.as_deref(),
                 )
                 .await
@@ -320,6 +322,7 @@ async fn push_component(
     deployment_path: &std::path::Path,
     reference: &oci_client::Reference,
     include_backtrace_sources: bool,
+    componentize: bool,
     unless_same: Option<&oci::UnlessSame>,
 ) -> anyhow::Result<()> {
     if reference.digest().is_some() {
@@ -353,7 +356,13 @@ async fn push_component(
                     .with_context(|| format!("cannot read backtrace source {source_path:?}"))?;
                 files.insert(key, source);
             }
-            oci::prepare_wasm(&path, &metadata, &oci::BacktraceSources { files }).await?
+            oci::prepare_wasm(
+                &path,
+                &metadata,
+                &oci::BacktraceSources { files },
+                componentize,
+            )
+            .await?
         }
         ComponentPushData::Js { source, metadata } => {
             let source = match source {

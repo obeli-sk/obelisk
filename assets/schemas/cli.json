@@ -824,6 +824,10 @@
                       "help": "Store the WASM component's `backtrace.sources` in the image. Deployments pulling it use them for frame keys they do not map themselves"
                     },
                     {
+                      "name": "--componentize",
+                      "help": "Convert a core WASM module to a component. By default, WASM bytes are pushed unchanged"
+                    },
+                    {
                       "name": "--unless-same",
                       "help": "A previous push result, `oci://repo:tag@sha256:digest`. When the image to push has the same manifest digest, is in the same repository and is still in the registry, nothing is pushed and this reference is printed instead"
                     }
@@ -2232,6 +2236,10 @@
             {
               "name": "--backtrace-sources",
               "help": "Store the WASM component's `backtrace.sources` in the image. Deployments pulling it use them for frame keys they do not map themselves"
+            },
+            {
+              "name": "--componentize",
+              "help": "Convert a core WASM module to a component. By default, WASM bytes are pushed unchanged"
             },
             {
               "name": "--unless-same",

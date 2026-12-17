@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Obelisk-Oidc-Claims`. A webhook response that sets an `Obelisk-*` header fails the execution
   with the header named and returns 500 to the client. Other prefixes, such as `Obelisknet-`,
   are unaffected.
+- *(cli)* `component push` uploads WASM bytes unchanged by default. Pass `--componentize` to
+  upload the converted component. Both modes check that core WASM modules can be converted.
 
 ## [0.43.0-rc.27](https://github.com/obeli-sk/obelisk/compare/v0.43.0-rc.26...v0.43.0-rc.27)
 
