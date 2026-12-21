@@ -988,6 +988,9 @@ pub struct CronComponentConfigToml {
     #[serde(default = "default_schedule_params")]
     pub params: String,
     /// Cron expression or `@once`, `@daily`, `@hourly`, `@weekly`, `@monthly`, `@yearly`.
+    /// The schedule's state is deleted with the last deployment containing it. Deploying the same
+    /// schedule again starts from scratch: `@once` fires again, and `overlap = "skip"` does not see
+    /// executions submitted before, so the target's effects must be idempotent.
     pub schedule: String,
     /// What to do on a tick while the previously scheduled execution is not finished.
     #[serde(default)]

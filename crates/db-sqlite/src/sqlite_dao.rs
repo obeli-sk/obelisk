@@ -378,6 +378,11 @@ const SLOW_TRANSACTION_THRESHOLD: Duration = Duration::from_millis(500);
 // backcompat: the `NOT EXISTS` branch keeps unadopted 0.42 and older trackers, the only cron history until `register_cron` adopts them.
 const CRON_TRACKER_PREDICATE: &str = "t_state.component_type = 'cron' AND (EXISTS (SELECT 1 FROM t_cron c WHERE c.tracking_execution_id = t_state.execution_id) OR NOT EXISTS (SELECT 1 FROM t_cron c WHERE c.cron_digest = t_state.component_id_input_digest))";
 
+/// Excludes `t_state` rows of current cron trackers. A current tracker belongs to its cron, not to the deployment
+/// that created or last locked it: deleting the last deployment containing the cron deletes the tracker together
+/// with the `t_cron` row, see `delete_deployment_tx`.
+const NOT_CURRENT_CRON_TRACKER: &str = "NOT (t_state.component_type = 'cron' AND EXISTS (SELECT 1 FROM t_cron c WHERE c.tracking_execution_id = t_state.execution_id))";
+
 /// How an execution tree is being deleted, see `cron_tracker_blocks_deletion_tx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeletionForm {
@@ -6276,7 +6281,8 @@ impl SqlitePool {
     /// later deployment of the same cron fire it again.
     // backcompat: 0.43.0-rc.11 and earlier trackers. Once unadopted trackers are no longer supported, remove
     // `DeletionForm` and this function (callers use `execution_is_cron_tracker_tx`), the unadopted wording of
-    // `DbConnection::delete_execution_tree`, and the `NOT EXISTS` branch of `CRON_TRACKER_PREDICATE`.
+    // `DbConnection::delete_execution_tree`, the `NOT EXISTS` branch of `CRON_TRACKER_PREDICATE`, and the
+    // `execution_is_cron_tracker_tx` checks of deployment roots, which exclude current trackers.
     fn cron_tracker_blocks_deletion_tx(
         tx: &Transaction<'_>,
         execution_id: &ExecutionId,
@@ -6336,7 +6342,7 @@ impl SqlitePool {
         deployment_id: DeploymentId,
         limit: u32,
     ) -> Result<Vec<ExecutionId>, RusqliteError> {
-        tx.prepare("SELECT execution_id FROM t_state WHERE deployment_id = ?1 AND is_top_level = TRUE AND tombstoned = FALSE ORDER BY execution_id LIMIT ?2")?
+        tx.prepare(&format!("SELECT execution_id FROM t_state WHERE deployment_id = ?1 AND is_top_level = TRUE AND tombstoned = FALSE AND {NOT_CURRENT_CRON_TRACKER} ORDER BY execution_id LIMIT ?2"))?
             .query_map(rusqlite::params![deployment_id.to_string(), i64::from(limit)], |row| {
                 row.get::<_, ExecutionId>(0)
             })?
@@ -6351,7 +6357,7 @@ impl SqlitePool {
         deployment_id: DeploymentId,
     ) -> Result<bool, RusqliteError> {
         tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM t_state WHERE deployment_id = ?1 AND is_top_level = TRUE AND tombstoned = FALSE AND state != 'finished')",
+            &format!("SELECT EXISTS(SELECT 1 FROM t_state WHERE deployment_id = ?1 AND is_top_level = TRUE AND tombstoned = FALSE AND state != 'finished' AND {NOT_CURRENT_CRON_TRACKER})"),
             [deployment_id.to_string()],
             |row| row.get::<_, bool>(0),
         )
@@ -6437,6 +6443,19 @@ impl SqlitePool {
             });
         }
         let id = deployment_id.to_string();
+        // A cron is shared by every deployment containing it. When the last one is deleted, delete the cron's
+        // registration and its current tracker (always pending, deleted regardless of `force_non_terminal`).
+        // Deploying the same cron again starts from scratch: a once cron fires again.
+        let trackers = tx
+            .prepare("DELETE FROM t_cron WHERE cron_digest IN (SELECT component_digest FROM t_deployment_component WHERE deployment_id = ?1 AND component_type = 'cron') AND NOT EXISTS (SELECT 1 FROM t_deployment_component dc WHERE dc.component_digest = t_cron.cron_digest AND dc.component_type = 'cron' AND dc.deployment_id != ?1) RETURNING tracking_execution_id")?
+            .query_map([&id], |row| row.get::<_, Option<String>>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for tracker in trackers.into_iter().flatten() {
+            tx.execute(
+                "UPDATE t_state SET tombstoned = TRUE WHERE execution_id = ?1 AND is_top_level = TRUE",
+                [&tracker],
+            )?;
+        }
         tx.execute(
             "DELETE FROM t_deployment_component_file WHERE deployment_id = ?1",
             [&id],

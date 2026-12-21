@@ -1322,7 +1322,7 @@
           "default": "[]"
         },
         "schedule": {
-          "description": "Cron expression or `@once`, `@daily`, `@hourly`, `@weekly`, `@monthly`, `@yearly`.",
+          "description": "Cron expression or `@once`, `@daily`, `@hourly`, `@weekly`, `@monthly`, `@yearly`.\nThe schedule's state is deleted with the last deployment containing it. Deploying the same\nschedule again starts from scratch: `@once` fires again, and `overlap = \"skip\"` does not see\nexecutions submitted before, so the target's effects must be idempotent.",
           "type": "string"
         },
         "overlap": {
