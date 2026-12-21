@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(cli)* `obelisk generate new` is renamed to `obelisk generate app`. `generate new` remains as a
   hidden, deprecated alias that prints a warning.
 
+### Fixed
+
+- Cron trackers created by 0.43.0-rc.11 and earlier that were never adopted, because their cron
+  was not deployed again after the upgrade, can now be deleted. They must be deleted manually, one
+  execution at a time, including non-terminal executions for pending trackers: retention and
+  deployment deletion keep them. If the same cron is deployed later, it starts with a fresh tracker, so a once cron
+  whose tracker was deleted fires again.
+  ([#1480](https://github.com/obeli-sk/obelisk/issues/1480))
+
 ## [0.43.0](https://github.com/obeli-sk/obelisk/compare/v0.42.0...v0.43.0)
 
 This release adds the `obelisk cloud` commands for running apps on Obelisk Cloud, makes native V8

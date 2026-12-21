@@ -101,6 +101,15 @@ const JOIN_SET_RESPONSE_LOCK_NAMESPACE: i32 = 0x4f42_4c52; // "OBLR"
 // backcompat: the `NOT EXISTS` branch keeps unadopted 0.42 and older trackers, the only cron history until `register_cron` adopts them.
 const CRON_TRACKER_PREDICATE: &str = "t_state.component_type = 'cron' AND (EXISTS (SELECT 1 FROM t_cron c WHERE c.tracking_execution_id = t_state.execution_id) OR NOT EXISTS (SELECT 1 FROM t_cron c WHERE c.cron_digest = t_state.component_id_input_digest))";
 
+/// How an execution tree is being deleted, see `cron_tracker_blocks_deletion_tx`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeletionForm {
+    /// `DbConnection::delete_execution_tree` of a single execution.
+    Explicit,
+    /// Execution retention, deployment deletion and deployment retention.
+    Bulk,
+}
+
 #[derive(Debug, Clone, Copy)]
 enum CancellationFfqnCheck {
     Required,
@@ -4465,14 +4474,12 @@ impl DbConnection for PostgresConnection {
         if inserted == 1 {
             // backcompat: 0.43.0-rc.11 and earlier use deterministic cron tracker IDs; adopt on every deployment switch.
             let legacy_id = ExecutionId::deterministic_at_unix_epoch(&digest.0.0);
+            // A deleted (tombstoned) legacy tracker is treated as absent and replaced by a fresh one.
             let legacy = tx.query_opt(
-                "SELECT created_at, state, tombstoned FROM t_state WHERE execution_id = $1 FOR UPDATE",
+                "SELECT created_at, state FROM t_state WHERE execution_id = $1 AND tombstoned = FALSE FOR UPDATE",
                 &[&legacy_id.to_string()],
             ).await?;
             if let Some(legacy) = legacy {
-                if legacy.get::<_, bool>("tombstoned") {
-                    return Err(DbErrorWriteNonRetriable::Conflict.into());
-                }
                 let last = tx.query_opt(
                     "SELECT created_at, json_value FROM t_execution_log WHERE execution_id = $1 AND history_event_type = 'schedule' ORDER BY version DESC LIMIT 1",
                     &[&legacy_id.to_string()],
@@ -6269,20 +6276,50 @@ async fn get_cron_tx(
     })
 }
 
+/// Whether the execution is a cron tracker: the current one of its cron, or an unadopted legacy one.
 async fn execution_is_cron_tracker_tx(
     tx: &Transaction<'_>,
     execution_id: &ExecutionId,
 ) -> Result<bool, DbErrorWrite> {
-    Ok(tx.query_one(
-        &format!("SELECT EXISTS(SELECT 1 FROM t_state WHERE execution_id = $1 AND {CRON_TRACKER_PREDICATE})"),
-        &[&execution_id.to_string()],
-    ).await?.get(0))
+    let sql = format!(
+        "SELECT EXISTS(SELECT 1 FROM t_state WHERE execution_id = $1 AND {CRON_TRACKER_PREDICATE})"
+    );
+    Ok(tx
+        .query_one(&sql, &[&execution_id.to_string()])
+        .await?
+        .get(0))
 }
 
+/// Whether the execution is a cron tracker that the given form of deletion must keep.
+/// An explicit delete keeps only the current tracker: unadopted legacy trackers can only be removed
+/// this way, as their cron may never be deployed again. Deleting a fired once cron's tracker makes a
+/// later deployment of the same cron fire it again.
+// backcompat: 0.43.0-rc.11 and earlier trackers. Once unadopted trackers are no longer supported, remove
+// `DeletionForm` and this function (callers use `execution_is_cron_tracker_tx`), the unadopted wording of
+// `DbConnection::delete_execution_tree`, and the `NOT EXISTS` branch of `CRON_TRACKER_PREDICATE`.
+async fn cron_tracker_blocks_deletion_tx(
+    tx: &Transaction<'_>,
+    execution_id: &ExecutionId,
+    form: DeletionForm,
+) -> Result<bool, DbErrorWrite> {
+    match form {
+        DeletionForm::Bulk => execution_is_cron_tracker_tx(tx, execution_id).await,
+        DeletionForm::Explicit => Ok(tx
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM t_state WHERE execution_id = $1 AND t_state.component_type = 'cron' AND EXISTS (SELECT 1 FROM t_cron c WHERE c.tracking_execution_id = t_state.execution_id))",
+                &[&execution_id.to_string()],
+            )
+            .await?
+            .get(0)),
+    }
+}
+
+// backcompat: `form` exists for unadopted cron trackers, see `cron_tracker_blocks_deletion_tx`.
 async fn delete_execution_tree_tx(
     tx: &tokio_postgres::Transaction<'_>,
     execution_id: &ExecutionId,
     force_non_terminal: bool,
+    form: DeletionForm,
 ) -> Result<DeleteExecutionTreeResult, DbErrorWrite> {
     let root = execution_id.to_string();
     let state = tx
@@ -6297,7 +6334,7 @@ async fn delete_execution_tree_tx(
     if state.get::<_, bool>(0) {
         return Ok(DeleteExecutionTreeResult::AlreadyDeleted);
     }
-    if execution_is_cron_tracker_tx(tx, execution_id).await? {
+    if cron_tracker_blocks_deletion_tx(tx, execution_id, form).await? {
         return Ok(DeleteExecutionTreeResult::CronTracker);
     }
     let non_terminal = execution_is_non_terminal_tx(tx, execution_id).await?;
@@ -6405,7 +6442,8 @@ async fn delete_deployment_tx(
             }
         }
         for root in &roots {
-            let outcome = delete_execution_tree_tx(tx, root, force_non_terminal).await?;
+            let outcome =
+                delete_execution_tree_tx(tx, root, force_non_terminal, DeletionForm::Bulk).await?;
             debug_assert_eq!(outcome, DeleteExecutionTreeResult::Deleted);
         }
     }
@@ -6605,7 +6643,13 @@ impl DbAdmin for PostgresConnection {
     ) -> Result<DeleteExecutionTreeResult, DbErrorWrite> {
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
-        let result = delete_execution_tree_tx(&tx, execution_id, force_non_terminal).await?;
+        let result = delete_execution_tree_tx(
+            &tx,
+            execution_id,
+            force_non_terminal,
+            DeletionForm::Explicit,
+        )
+        .await?;
         tx.commit().await?;
         Ok(result)
     }
@@ -6691,7 +6735,9 @@ impl DbAdmin for PostgresConnection {
             } else if dry_run {
                 result.deleted_execution_trees += 1;
             } else {
-                match delete_execution_tree_tx(&tx, &id, force_non_terminal).await? {
+                match delete_execution_tree_tx(&tx, &id, force_non_terminal, DeletionForm::Bulk)
+                    .await?
+                {
                     DeleteExecutionTreeResult::Deleted => result.deleted_execution_trees += 1,
                     DeleteExecutionTreeResult::NonTerminal
                     | DeleteExecutionTreeResult::ActiveDeployment

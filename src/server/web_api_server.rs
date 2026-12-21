@@ -952,9 +952,7 @@ pub(crate) mod admin {
                 return Err(precondition("execution tree is not terminal"));
             }
             DeleteExecutionTreeResult::CronTracker => {
-                return Err(precondition(
-                    "execution is a current or unadopted cron tracker",
-                ));
+                return Err(precondition("execution is the current cron tracker"));
             }
             DeleteExecutionTreeResult::ActiveDeployment => {
                 return Err(precondition(

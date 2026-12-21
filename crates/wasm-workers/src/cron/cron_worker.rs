@@ -471,6 +471,134 @@ mod tests {
 
     #[rstest::rstest]
     #[tokio::test]
+    async fn unadopted_legacy_tracker_is_manually_deletable_and_replaced_on_registration(
+        #[values(db_tests::Database::Sqlite, db_tests::Database::Postgres)]
+        database: db_tests::Database,
+        #[values(false, true)] collected: bool,
+        #[values(false, true)] fired_once: bool,
+    ) {
+        use concepts::storage::{
+            DbPoolCloseable as _, DeleteExecutionTreeResult, DeploymentRecord, DeploymentStatus,
+            RetentionPolicy,
+        };
+        let (_guard, db_pool, close) = database.set_up().await;
+        let now = test_time();
+        let digest = make_cron_component_id().component_digest;
+        let legacy_id = ExecutionId::deterministic_at_unix_epoch(&digest.0.0);
+        db_pool
+            .external_api_conn()
+            .await
+            .unwrap()
+            .insert_deployment_with_components(
+                DeploymentRecord {
+                    deployment_id: DEPLOYMENT_ID_DUMMY,
+                    description: None,
+                    digest: DeploymentRecord::compute_digest("{}"),
+                    created_at: now,
+                    updated_at: now,
+                    last_active_at: None,
+                    last_active_app_config_digest: None,
+                    status: DeploymentStatus::Inactive,
+                    deployment_toml: "{}".into(),
+                    obelisk_version: "0.43.0-rc.11".into(),
+                    created_by: None,
+                    files: vec![],
+                },
+                vec![],
+                vec![],
+                vec![],
+            )
+            .await
+            .unwrap();
+        let conn = db_pool.connection().await.unwrap();
+        let version = conn
+            .create(tracker_request(legacy_id.clone(), now))
+            .await
+            .unwrap();
+        if fired_once {
+            let version = conn
+                .append(
+                    legacy_id.clone(),
+                    version,
+                    AppendRequest {
+                        created_at: now,
+                        event: ExecutionRequest::Locked(make_locked_event(now)),
+                    },
+                )
+                .await
+                .unwrap();
+            conn.append(
+                legacy_id.clone(),
+                version,
+                AppendRequest {
+                    created_at: now,
+                    event: ExecutionRequest::Finished {
+                        retval: concepts::SupportedFunctionReturnValue::Ok(None),
+                        http_client_traces: None,
+                        http_response: None,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        }
+        let admin = db_pool.admin_conn().await.unwrap();
+        if !fired_once {
+            assert_eq!(
+                admin
+                    .delete_execution_tree(&legacy_id, false)
+                    .await
+                    .unwrap(),
+                DeleteExecutionTreeResult::NonTerminal
+            );
+        }
+        // Only an explicit delete removes an unadopted tracker, retention keeps it.
+        let retained = admin
+            .retain_executions(RetentionPolicy::Count(0), 10, true, false, None)
+            .await
+            .unwrap();
+        assert_eq!(retained.deleted_execution_trees, 0);
+        assert_eq!(
+            admin.delete_execution_tree(&legacy_id, true).await.unwrap(),
+            DeleteExecutionTreeResult::Deleted
+        );
+        if collected {
+            collect_executions(&db_pool).await;
+            assert!(conn.get(&legacy_id).await.is_err());
+        }
+        let request = tracker_request(ExecutionId::generate(), now);
+        let record = conn
+            .register_cron(request.clone(), fired_once)
+            .await
+            .unwrap();
+        assert_eq!(
+            record.tracking_execution_id,
+            Some(request.execution_id.clone())
+        );
+        assert_eq!(record.last_target_execution_id, None);
+        assert_eq!(record.last_submitted_at, None);
+        assert!(
+            !conn
+                .get(&request.execution_id)
+                .await
+                .unwrap()
+                .pending_state
+                .is_finished()
+        );
+        assert_eq!(
+            admin
+                .delete_execution_tree(&request.execution_id, true)
+                .await
+                .unwrap(),
+            DeleteExecutionTreeResult::CronTracker
+        );
+        drop(admin);
+        drop(conn);
+        close.close().await;
+    }
+
+    #[rstest::rstest]
+    #[tokio::test]
     async fn cron_adopts_legacy_tracker_on_later_registration(
         #[values(db_tests::Database::Sqlite, db_tests::Database::Postgres)]
         database: db_tests::Database,
@@ -567,10 +695,6 @@ mod tests {
         }
         let original = conn.get(&legacy_id).await.unwrap();
         let admin = db_pool.admin_conn().await.unwrap();
-        assert_eq!(
-            admin.delete_execution_tree(&legacy_id, true).await.unwrap(),
-            DeleteExecutionTreeResult::CronTracker
-        );
         let retained = admin
             .retain_executions(RetentionPolicy::Count(0), 10, true, false, None)
             .await
