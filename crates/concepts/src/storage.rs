@@ -2040,6 +2040,9 @@ pub trait DbAdmin: Send + Sync {
         dry_run: bool,
     ) -> Result<SystemEventRetentionResult, DbErrorWrite>;
 
+    /// Explicitly delete one execution tree. Unlike retention and deployment deletion, this also
+    /// removes unadopted cron trackers (0.43.0-rc.11 and earlier).
+    // backcompat: 0.43.0-rc.11 and earlier unadopted cron trackers.
     async fn delete_execution_tree(
         &self,
         execution_id: &ExecutionId,
