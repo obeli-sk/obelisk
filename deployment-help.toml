@@ -443,6 +443,9 @@
 ### Cron expressions accept five fields, or six fields with seconds first.
 ## On redeployment: if the schedule config is unchanged, the existing pending execution continues uninterrupted.
 ## Changing only `overlap` keeps the existing pending execution.
+## A schedule's state is deleted with the last deployment containing it, e.g. by deployment retention.
+## Deploying the same schedule again starts from scratch: "@once" fires again, and overlap = "skip" does not see
+## executions submitted before, so the target's effects must be idempotent.
 # [[cron]]
 # name = "my-daily-job"                                       # Required. Each schedule must be named.
 # ffqn = "myapp:tasks/jobs@1.0.0.daily-cleanup"               # Required. Fully qualified function name of the target to invoke on each tick.

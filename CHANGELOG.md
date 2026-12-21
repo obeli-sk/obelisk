@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   deployment deletion keep them. If the same cron is deployed later, it starts with a fresh tracker, so a once cron
   whose tracker was deleted fires again.
   ([#1480](https://github.com/obeli-sk/obelisk/issues/1480))
+- A deployment can be deleted even when a cron it shares with other deployments last fired under
+  it. A cron's registration and current tracker are deleted together with the last deployment
+  containing the cron, including by deployment retention. Deploying the same cron again starts
+  from scratch: a `@once` cron fires again, and `overlap = "skip"` does not see executions
+  submitted before, so the target's effects must be idempotent.
+  ([#1480](https://github.com/obeli-sk/obelisk/issues/1480))
 
 ## [0.43.0](https://github.com/obeli-sk/obelisk/compare/v0.42.0...v0.43.0)
 

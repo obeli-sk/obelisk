@@ -756,6 +756,130 @@ mod tests {
         close.close().await;
     }
 
+    /// A cron belongs to all deployments containing it, not to the one its tracker points at.
+    /// Deleting the last of them deletes the cron's registration and tracker.
+    #[rstest::rstest]
+    #[tokio::test]
+    async fn cron_is_deleted_with_its_last_deployment(
+        #[values(db_tests::Database::Sqlite, db_tests::Database::Postgres)]
+        database: db_tests::Database,
+        #[values(false, true)] once: bool,
+    ) {
+        use concepts::storage::{
+            ComponentMetadataRecord, DbPoolCloseable as _, DeleteDeploymentResult,
+            DeleteExecutionTreeResult, DeploymentComponentRecord, DeploymentRecord,
+            DeploymentStatus, RetentionPolicy, WitOrigin,
+        };
+        let (_guard, db_pool, close) = database.set_up().await;
+        let now = test_time();
+        let cron_id = make_cron_component_id();
+        // The tracker is locked by `DEPLOYMENT_ID_DUMMY`; `other` contains the same cron.
+        let other = DeploymentId::generate();
+        let api_conn = db_pool.external_api_conn().await.unwrap();
+        for deployment_id in [DEPLOYMENT_ID_DUMMY, other] {
+            let toml = format!("{{\"id\":\"{deployment_id}\"}}");
+            api_conn
+                .insert_deployment_with_components(
+                    DeploymentRecord {
+                        deployment_id,
+                        description: None,
+                        digest: DeploymentRecord::compute_digest(&toml),
+                        created_at: now,
+                        updated_at: now,
+                        last_active_at: None,
+                        last_active_app_config_digest: None,
+                        status: DeploymentStatus::Inactive,
+                        deployment_toml: toml,
+                        obelisk_version: "test".into(),
+                        created_by: None,
+                        files: vec![],
+                    },
+                    vec![ComponentMetadataRecord {
+                        component_digest: cron_id.component_digest.clone(),
+                        imports: vec![],
+                        exports: vec![],
+                        wit: String::new(),
+                        wit_origin: WitOrigin::Wasm,
+                    }],
+                    vec![DeploymentComponentRecord {
+                        deployment_id,
+                        component_name: cron_id.name.clone(),
+                        component_digest: cron_id.component_digest.clone(),
+                        component_type: concepts::ComponentType::Cron,
+                    }],
+                    vec![],
+                )
+                .await
+                .unwrap();
+        }
+        let schedule = if once {
+            CronOrOnce::Once
+        } else {
+            parse_cron("0 * * * *")
+        };
+        let worker = make_worker(db_pool.clone(), schedule, SimClock::new(now));
+        let tracker = create_seed(&db_pool, now).await;
+        tick(&worker, &db_pool, now).await;
+        let conn = db_pool.connection().await.unwrap();
+        let admin = db_pool.admin_conn().await.unwrap();
+        let record = conn.get_cron(&cron_id.component_digest).await.unwrap();
+        assert_eq!(
+            record.tracking_execution_id,
+            (!once).then_some(tracker.clone())
+        );
+
+        // Executions of the deployment are deleted, the current tracker is kept for `other`.
+        assert!(matches!(
+            admin
+                .delete_deployment(DEPLOYMENT_ID_DUMMY, true, true)
+                .await
+                .unwrap(),
+            DeleteDeploymentResult::Deleted { .. }
+        ));
+        assert_eq!(
+            conn.get_cron(&cron_id.component_digest).await.unwrap(),
+            record
+        );
+        assert_eq!(
+            admin.delete_execution_tree(&tracker, true).await.unwrap(),
+            if once {
+                DeleteExecutionTreeResult::AlreadyDeleted
+            } else {
+                DeleteExecutionTreeResult::CronTracker
+            }
+        );
+
+        // Retention deletes the last deployment containing the cron, with its registration and tracker.
+        for dry_run in [true, false] {
+            let retained = admin
+                .retain_deployments(RetentionPolicy::Count(0), 10, false, false, dry_run, None)
+                .await
+                .unwrap();
+            assert_eq!(retained.deleted_deployments, 1);
+            assert_eq!(retained.blocked_non_terminal, 0);
+            assert_eq!(retained.blocked_by_execution_reference, 0);
+        }
+        assert!(conn.get_cron(&cron_id.component_digest).await.is_err());
+        assert_eq!(
+            admin.delete_execution_tree(&tracker, true).await.unwrap(),
+            DeleteExecutionTreeResult::AlreadyDeleted
+        );
+
+        // Deploying the same cron again starts from scratch, a once cron fires again.
+        let request = tracker_request(
+            ExecutionId::generate(),
+            now + jiff::SignedDuration::from_hours(24),
+        );
+        let fresh = conn.register_cron(request.clone(), once).await.unwrap();
+        assert_eq!(fresh.tracking_execution_id, Some(request.execution_id));
+        assert_eq!(fresh.last_target_execution_id, None);
+        assert_eq!(fresh.last_submitted_at, None);
+        drop(api_conn);
+        drop(admin);
+        drop(conn);
+        close.close().await;
+    }
+
     #[rstest::rstest]
     #[tokio::test]
     async fn cron_rollover_preserves_overlap_after_gc(
