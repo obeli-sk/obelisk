@@ -16,11 +16,14 @@
 //!
 //! With Litestream, every sync also asks Litestream to upload the WAL to the replica and waits for
 //! it, so a commit is revealed only once it is replicated. When only deployments are replicated
-//! synchronously, syncs upload only while a replication waiter is pending; other commits reach the
-//! replica on Litestream's own schedule. The startup sync replicates everything
-//! a previous process left behind. The WAL is fsynced first, so the local database is not behind
-//! the replica after a power loss; Litestream's own monitor can still upload commits made after
-//! that fsync, which the launcher must handle by comparing the database with its local position.
+//! synchronously, a separate replicator uploads while a replication waiter is pending, next to the
+//! fsync loop, so other waiters never wait for an upload; other commits reach the replica on
+//! Litestream's own schedule. The replicator first waits for the fsync loop to cover the waiter's
+//! commit and then reports only what was fsynced before the upload started as replicated. The
+//! startup sync replicates everything a previous process left behind. The WAL is fsynced first,
+//! so the local database is not behind the replica after a power loss; Litestream's own monitor
+//! can still upload commits made after that fsync, which the launcher must handle by comparing the
+//! database with its local position.
 use concepts::ExecutionId;
 use hashbrown::HashMap;
 use std::path::{Path, PathBuf};
@@ -59,7 +62,10 @@ pub(crate) struct Durability {
     state: Mutex<State>,
     synced: watch::Sender<u64>,
     replicated: watch::Sender<u64>,
+    /// Wakes the fsync loop.
     wanted: Notify,
+    /// Wakes the replicator.
+    replicate_wanted: Notify,
 }
 
 impl Durability {
@@ -75,6 +81,7 @@ impl Durability {
             synced: watch::Sender::new(0),
             replicated: watch::Sender::new(0),
             wanted: Notify::new(),
+            replicate_wanted: Notify::new(),
         }
     }
 
@@ -136,7 +143,7 @@ impl Durability {
                 state.replicate_wanted = seq;
             }
         }
-        self.wanted.notify_one();
+        self.replicate_wanted.notify_one();
         let mut replicated = self.replicated.subscribe();
         // The sender lives as long as `self`.
         let _ = replicated.wait_for(|replicated| *replicated >= seq).await;
@@ -168,17 +175,16 @@ impl Durability {
         self.wait_seq(seq).await;
     }
 
-    /// Waits until a commit newer than `synced` (or `replicated`) is wanted, or until unsynced
-    /// writes have sat for `IDLE_SYNC_DELAY`. Returns the commit number the next sync will cover
-    /// and whether it must upload; the sync must start after this returns.
-    async fn next_target(&self) -> (u64, bool) {
+    /// Waits until a commit newer than `synced` is wanted, or until unsynced writes have sat for
+    /// `IDLE_SYNC_DELAY`. Returns the commit number the next sync will cover; the sync must start
+    /// after this returns.
+    async fn next_target(&self) -> u64 {
         loop {
             let notified = self.wanted.notified();
             let pending = {
                 let state = self.state.lock().unwrap();
-                let replication_wanted = state.replicate_wanted > *self.replicated.borrow();
-                if replication_wanted || state.wanted > *self.synced.borrow() {
-                    return (state.committed, self.replicate_all || replication_wanted);
+                if state.wanted > *self.synced.borrow() {
+                    return state.committed;
                 }
                 !state.unsynced.is_empty()
             };
@@ -187,11 +193,23 @@ impl Durability {
                     .await
                     .is_err()
                 {
-                    return (self.state.lock().unwrap().committed, self.replicate_all);
+                    return self.state.lock().unwrap().committed;
                 }
             } else {
                 notified.await;
             }
+        }
+    }
+
+    /// Waits until a commit newer than `replicated` must be uploaded and returns it.
+    async fn next_replication_target(&self) -> u64 {
+        loop {
+            let notified = self.replicate_wanted.notified();
+            let wanted = self.state.lock().unwrap().replicate_wanted;
+            if wanted > *self.replicated.borrow() {
+                return wanted;
+            }
+            notified.await;
         }
     }
 
@@ -239,21 +257,21 @@ impl Durability {
     async fn sync(&self, replicate: bool) -> Result<(), SyncError> {
         self.fsync_wal().await.map_err(SyncError::Fsync)?;
         if let Some(socket) = self.litestream.as_ref().filter(|_| replicate) {
-            match tokio::time::timeout(
-                LITESTREAM_SYNC_TIMEOUT,
-                litestream::sync(socket, &self.database),
-            )
-            .await
-            {
-                Ok(result) => result.map_err(SyncError::Litestream)?,
-                Err(_elapsed) => {
-                    return Err(SyncError::Litestream(format!(
-                        "timed out after {LITESTREAM_SYNC_TIMEOUT:?}"
-                    )));
-                }
-            }
+            self.litestream_sync(socket)
+                .await
+                .map_err(SyncError::Litestream)?;
         }
         Ok(())
+    }
+
+    /// Waits for Litestream to upload the WAL, giving up after `LITESTREAM_SYNC_TIMEOUT`.
+    async fn litestream_sync(&self, socket: &Path) -> Result<(), String> {
+        tokio::time::timeout(
+            LITESTREAM_SYNC_TIMEOUT,
+            litestream::sync(socket, &self.database),
+        )
+        .await
+        .unwrap_or_else(|_elapsed| Err(format!("timed out after {LITESTREAM_SYNC_TIMEOUT:?}")))
     }
 
     /// Makes everything a previous process left behind durable, since nothing tracks it. A
@@ -274,12 +292,25 @@ impl Durability {
     }
 
     /// Runs syncs until the task is aborted. One sync runs at a time; waiters that arrive during
-    /// a sync are released together by the next one.
+    /// a sync are released together by the next one. When every commit is replicated, each sync
+    /// also uploads. When only deployments are, the replicator runs next to the fsync loop, so an
+    /// upload never delays an fsync.
     pub(crate) async fn run_syncer(self: std::sync::Arc<Self>) {
+        match self.litestream.as_deref().filter(|_| !self.replicate_all) {
+            Some(socket) => {
+                tokio::join!(self.run_fsync_loop(), self.run_replicator(socket));
+            }
+            None => self.run_fsync_loop().await,
+        }
+    }
+
+    /// Fsyncs, and uploads if every commit is replicated, whenever `next_target` asks for it.
+    async fn run_fsync_loop(&self) {
+        let replicate = self.replicate_all;
         let mut previous = 0;
         let mut delay = RETRY_DELAY;
         loop {
-            let (target, replicate) = self.next_target().await;
+            let target = self.next_target().await;
             let started = Instant::now();
             match self.sync(replicate).await {
                 Ok(()) => {
@@ -295,12 +326,38 @@ impl Durability {
                 }
                 Err(err) => {
                     // Waiters keep waiting: nothing they wait for may be revealed before it is durable.
-                    // A Litestream failure follows a successful fsync, so only replication waiters
-                    // wait, unless every sync must replicate.
-                    if matches!(err, SyncError::Litestream(_)) && !self.replicate_all {
-                        self.synced(target, false);
-                    }
                     error!("Cannot sync the SQLite WAL - {err}");
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(MAX_RETRY_DELAY);
+                }
+            }
+        }
+    }
+
+    /// Uploads while a replication waiter is pending. Each upload starts after the fsync loop
+    /// covered the wanted commit, and reports as replicated only what was fsynced by then, so
+    /// `replicated` never runs ahead of the local disk. A failed upload is retried; local waiters
+    /// are not affected by it.
+    async fn run_replicator(&self, socket: &Path) {
+        let mut delay = RETRY_DELAY;
+        loop {
+            let wanted = self.next_replication_target().await;
+            self.wait_seq(wanted).await;
+            let target = *self.synced.borrow();
+            let started = Instant::now();
+            match self.litestream_sync(socket).await {
+                Ok(()) => {
+                    debug!(
+                        target,
+                        elapsed_ms = started.elapsed().as_millis(),
+                        "WAL replicated"
+                    );
+                    delay = RETRY_DELAY;
+                    self.replicated
+                        .send_modify(|replicated| *replicated = (*replicated).max(target));
+                }
+                Err(err) => {
+                    error!("Cannot replicate the SQLite WAL - {err}");
                     tokio::time::sleep(delay).await;
                     delay = (delay * 2).min(MAX_RETRY_DELAY);
                 }
@@ -528,6 +585,63 @@ mod tests {
         assert!(!replication.is_finished());
         syncer.abort();
         server.abort();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_waiters_do_not_wait_for_an_upload() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("litestream.sock");
+        let durability = Arc::new(Durability::new(
+            &dir.path().join("db.sqlite"),
+            Some(socket.clone()),
+            false,
+        ));
+        // Accepts one upload and answers it only when released.
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buf = [0; 1024];
+            let mut request = Vec::new();
+            while !request.ends_with(b"}") {
+                let n = stream.read(&mut buf).await.unwrap();
+                assert_ne!(0, n);
+                request.extend_from_slice(&buf[..n]);
+            }
+            accepted_tx.send(()).unwrap();
+            release_rx.await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                .await
+                .unwrap();
+        });
+        let syncer = tokio::spawn(durability.clone().run_syncer());
+        let replicated_seq = durability.committed(true);
+        let replication = tokio::spawn({
+            let durability = durability.clone();
+            async move { durability.wait_replicated(replicated_seq).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            accepted_rx.await.unwrap();
+            // Committed and waited for while the upload is in progress.
+            let seq = durability.committed(true);
+            durability.wait_seq(seq).await;
+        })
+        .await
+        .unwrap();
+        assert!(!replication.is_finished());
+        release_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), replication)
+            .await
+            .unwrap()
+            .unwrap();
+        // The upload started before the second commit was fsynced, so it does not cover it.
+        assert_eq!(replicated_seq, *durability.replicated.borrow());
+        server.await.unwrap();
+        syncer.abort();
     }
 
     #[cfg(unix)]
