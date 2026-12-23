@@ -104,7 +104,9 @@ const PRAGMA: [[&str; 2]; 9] = [
     ["synchronous", "FULL"],
     ["foreign_keys", "true"],
     ["busy_timeout", "1000"],
-    ["cache_size", "10000"], // number of pages
+    // Negative: KiB, independent of the page size. 8 MiB of heap per connection; reads past it
+    // still come from the memory-mapped file.
+    ["cache_size", "-8192"],
     ["temp_store", "MEMORY"],
     ["mmap_size", "134217728"],
     ["journal_size_limit", "67108864"],

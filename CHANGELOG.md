@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With `[database.sqlite.litestream] sync = "deployments"`, commits that only need a local fsync
   no longer wait for a Litestream upload in progress for a deployment insert, and fsyncs continue
   while it runs.
+- The SQLite page cache defaults to 8 MiB (`cache_size = -8192`) instead of 10000 pages (about
+  40 MiB). The cache filled up as the database grew, which slowly used up memory on small
+  machines. Set `database.sqlite.pragma.cache_size` to restore the old size.
 - *(cli)* `obelisk generate new` is renamed to `obelisk generate app`. `generate new` remains as a
   hidden, deprecated alias that prints a warning.
 
