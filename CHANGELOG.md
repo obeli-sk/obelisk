@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- With `[database.sqlite.litestream] sync = "deployments"`, commits that only need a local fsync
+  no longer wait for a Litestream upload in progress for a deployment insert, and fsyncs continue
+  while it runs.
 - *(cli)* `obelisk generate new` is renamed to `obelisk generate app`. `generate new` remains as a
   hidden, deprecated alias that prints a warning.
 
