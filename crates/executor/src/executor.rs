@@ -1,6 +1,6 @@
 use crate::worker::{
-    ExecutionYieldReason, FatalError, RunFinished, Worker, WorkerContext, WorkerError,
-    WorkerResult, WorkerResultOk,
+    ExecutionYieldReason, RunFinished, Worker, WorkerContext, WorkerError, WorkerResult,
+    WorkerResultOk,
 };
 use assert_matches::assert_matches;
 use concepts::prefixed_ulid::{DeploymentId, RunId};
@@ -626,25 +626,26 @@ impl ExecTask {
         );
         debug!("Worker::run finished {worker_result:?}");
         let result_obtained_at = clock_fn.now();
-        if component_type == ComponentType::Activity
-            && matches!(
-                &worker_result,
-                WorkerResult::Err(WorkerError::FatalError(FatalError::Cancelled, _))
-            )
-        {
-            let db_conn = db_pool.connection().await?;
-            if let Some(append) = Self::cancelled_activity_to_append(
-                db_conn.as_ref(),
-                execution_id,
-                result_obtained_at,
-            )
-            .await?
-            {
-                trace!("Appending activity cancellation {append:?}");
-                append.append(db_conn.as_ref()).await?;
+        let worker_result = match worker_result {
+            WorkerResult::Err(WorkerError::ActivityCancelled {
+                http_client_traces, ..
+            }) => {
+                let db_conn = db_pool.connection().await?;
+                if let Some(append) = Self::cancelled_activity_to_append(
+                    db_conn.as_ref(),
+                    execution_id,
+                    result_obtained_at,
+                    http_client_traces,
+                )
+                .await?
+                {
+                    trace!("Appending activity cancellation {append:?}");
+                    append.append(db_conn.as_ref()).await?;
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
+            worker_result => worker_result,
+        };
         match Self::worker_result_to_execution_event(
             component_type,
             execution_id,
@@ -663,6 +664,7 @@ impl ExecTask {
                 debug!("Appending {append:?}");
                 let execution_id = append.execution_id.clone();
                 let version_after_cancellation_request = append.version.increment();
+                let http_client_traces = append.http_client_traces().cloned();
                 let db_conn = db_pool.connection().await?;
                 let res = append.append(db_conn.as_ref()).await;
                 if component_type == ComponentType::Activity
@@ -675,7 +677,11 @@ impl ExecTask {
                             if log.pending_state.is_cancelling()
                                 && log.next_version == version_after_cancellation_request =>
                         {
-                            let append = Self::cancelled_activity_append(&log, result_obtained_at);
+                            let append = Self::cancelled_activity_append(
+                                &log,
+                                result_obtained_at,
+                                http_client_traces,
+                            );
                             debug!(
                                 "Discarding the activity result that happened after cancel request was persisted, appending cancellation {append:?}"
                             );
@@ -697,6 +703,7 @@ impl ExecTask {
         db_conn: &dyn DbConnection,
         execution_id: ExecutionId,
         result_obtained_at: Timestamp,
+        http_client_traces: Option<Vec<HttpClientTrace>>,
     ) -> Result<Option<Append>, DbErrorWrite> {
         let log = db_conn
             .get(&execution_id)
@@ -715,10 +722,15 @@ impl ExecTask {
         Ok(Some(Self::cancelled_activity_append(
             &log,
             result_obtained_at,
+            http_client_traces,
         )))
     }
 
-    fn cancelled_activity_append(log: &ExecutionLog, result_obtained_at: Timestamp) -> Append {
+    fn cancelled_activity_append(
+        log: &ExecutionLog,
+        result_obtained_at: Timestamp,
+        http_client_traces: Option<Vec<HttpClientTrace>>,
+    ) -> Append {
         let result = SupportedFunctionReturnValue::ExecutionFailure(FinishedExecutionFailure {
             reason: None,
             kind: ExecutionFailureKind::Cancelled,
@@ -738,7 +750,7 @@ impl ExecTask {
                 created_at: result_obtained_at,
                 event: ExecutionRequest::Finished {
                     retval: result,
-                    http_client_traces: None,
+                    http_client_traces,
                     http_response: None,
                 },
             },
@@ -1026,10 +1038,8 @@ impl ExecTask {
                             new_version,
                         )
                     }
-                    WorkerError::FatalError(FatalError::Cancelled, _version) => {
-                        unreachable!(
-                            "activity Cancelled is handled before this match; workflows are cancelled via the driver and never return FatalError::Cancelled"
-                        )
+                    WorkerError::ActivityCancelled { .. } => {
+                        unreachable!("handled before converting the result")
                     }
                     WorkerError::FatalError(fatal_error, version) => {
                         warn!("Fatal worker error - {fatal_error:?}");
@@ -1101,6 +1111,21 @@ const fn persisted_value_origin(
 }
 
 impl Append {
+    fn http_client_traces(&self) -> Option<&Vec<HttpClientTrace>> {
+        match &self.primary_event.event {
+            ExecutionRequest::Finished {
+                http_client_traces, ..
+            }
+            | ExecutionRequest::TemporarilyFailed {
+                http_client_traces, ..
+            }
+            | ExecutionRequest::TemporarilyTimedOut {
+                http_client_traces, ..
+            } => http_client_traces.as_ref(),
+            _ => None,
+        }
+    }
+
     fn enforce_failure_diagnostic_limit(
         &mut self,
         limit: u64,
@@ -1308,13 +1333,17 @@ pub mod simple_worker {
 mod tests {
     use self::simple_worker::SimpleWorker;
     use super::*;
-    use crate::{expired_timers_watcher, worker::WorkerResult};
+    use crate::{
+        expired_timers_watcher,
+        worker::{FatalError, WorkerResult},
+    };
     use assert_matches::assert_matches;
     use async_trait::async_trait;
     use concepts::component_id::ComponentDigest;
     use concepts::prefixed_ulid::DEPLOYMENT_ID_DUMMY;
     use concepts::storage::CancelOutcome;
     use concepts::storage::LockPendingResponse;
+    use concepts::storage::http_client_trace::RequestTrace;
     use concepts::storage::{
         CreateRequest, DbConnectionTest, JoinSetRequest, JoinSetResponse, JoinSetResponseEvent,
     };
@@ -2642,6 +2671,7 @@ mod tests {
         db_pool: Arc<dyn DbPool>,
         cancelled_at: Timestamp,
         result: SupportedFunctionReturnValue,
+        http_client_traces: Vec<HttpClientTrace>,
         exported: [FunctionMetadata; 1],
     }
 
@@ -2660,7 +2690,7 @@ mod tests {
             WorkerResult::Ok(WorkerResultOk::RunFinished(RunFinished {
                 retval: self.result.clone(),
                 version: ctx.version,
-                http_client_traces: None,
+                http_client_traces: Some(self.http_client_traces.clone()),
             }))
         }
 
@@ -2683,10 +2713,19 @@ mod tests {
         set_up();
         let sim_clock = SimClock::default();
         let (_guard, db_pool, db_close) = database.set_up().await;
+        let http_client_traces = vec![HttpClientTrace {
+            req: RequestTrace {
+                sent_at: sim_clock.now(),
+                uri: "http://localhost/".to_string(),
+                method: "POST".to_string(),
+            },
+            resp: None,
+        }];
         let worker = Arc::new(CancelledWhileFinishingWorker {
             db_pool: db_pool.clone(),
             cancelled_at: sim_clock.now(),
             result,
+            http_client_traces: http_client_traces.clone(),
             exported: [FunctionMetadata {
                 ffqn: FFQN_SOME,
                 parameter_types: ParameterTypes::default(),
@@ -2747,8 +2786,9 @@ mod tests {
                     kind: ExecutionFailureKind::Cancelled,
                     ..
                 }),
+                http_client_traces: Some(ref found),
                 ..
-            }
+            } if *found == http_client_traces
         );
 
         drop(db_connection);

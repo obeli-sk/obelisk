@@ -380,7 +380,7 @@ impl Worker for ActivityExecWorker {
                 debug!("Activity run interrupted, killing child before finalizing cancellation");
                 return kill_and_reap(
                     &mut child,
-                    WorkerError::FatalError(FatalError::Cancelled, version),
+                    WorkerError::ActivityCancelled { http_client_traces: None, version },
                 ).await;
             }
             () = self.sleep.sleep(deadline_duration) => {

@@ -394,7 +394,10 @@ impl ActivityWorker {
                         http_client_traces: Some(traces),
                         version,
                     }),
-                    End::Cancelled => Err(WorkerError::FatalError(FatalError::Cancelled, version)),
+                    End::Cancelled => Err(WorkerError::ActivityCancelled {
+                        http_client_traces: Some(traces),
+                        version,
+                    }),
                     End::Closing => Err(WorkerError::ActivityInterrupted {
                         http_client_traces: Some(traces),
                         version,
@@ -532,11 +535,14 @@ impl Worker for ActivityWorker {
             }
             _ = cancellation_token => {
                 // The token fires only on cancellation (CancelRegistry::cancel_activity is its
-                // sole trigger). Return Cancelled; dropping the store here tears down the
-                // invocation, and the executor appends the terminal only if still `cancelling`.
-                // TODO: Add http traces
+                // sole trigger). Dropping the store here tears down the invocation, and the
+                // executor appends the terminal only if still `cancelling`.
+                let traces = collect_http_traces(store.into_data().http_hooks.http_client_traces);
                 debug!("Activity run interrupted, finalizing cancellation after dropping store");
-                return WorkerResult::Err(WorkerError::FatalError(FatalError::Cancelled, version));
+                return WorkerResult::Err(WorkerError::ActivityCancelled {
+                    http_client_traces: Some(traces),
+                    version,
+                });
             }
             _ = execution_interrupt_watcher.changed() => {
                 debug!("Executor closing");
@@ -1860,6 +1866,115 @@ pub(crate) mod tests {
                 .get(crate::http_request_policy::EXECUTION_ID_HEADER)
                 .map(|value| value.to_str().unwrap().to_owned())
         );
+        drop(db_connection);
+        drop(exec_task);
+        db_close.close().await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_activity_should_keep_http_traces() {
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
+        test_utils::set_up();
+        let sim_clock = SimClock::default();
+        let (_guard, db_pool, db_close) = Database::Sqlite.set_up().await;
+        let engine = Engines::get_activity_engine_test(EngineConfig::on_demand_testing()).unwrap();
+
+        // Report the request, then never respond.
+        let (request_seen_tx, mut request_seen_rx) = mpsc::unbounded_channel();
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(move |_: &wiremock::Request| {
+                request_seen_tx.send(()).unwrap();
+                ResponseTemplate::new(200).set_delay(Duration::from_secs(3600))
+            })
+            .mount(&server)
+            .await;
+        let uri = format!("http://127.0.0.1:{}", server.address().port());
+
+        let cancel_registry = CancelRegistry::new();
+        let (wasm_component, component_id) = compile_activity_with_engine(
+            test_programs_http_get_activity_builder::TEST_PROGRAMS_HTTP_GET_ACTIVITY,
+            &engine,
+            ComponentType::Activity,
+        )
+        .await;
+        let (db_forwarder_sender, _) = mpsc::channel(1);
+        let worker = Arc::new(
+            ActivityWorkerCompiled::new_with_config(
+                wasm_component,
+                activity_config_allowed_host(component_id.clone(), &uri),
+                engine,
+                sim_clock.clone_box(),
+                Arc::new(TokioSleep),
+            )
+            .unwrap()
+            .into_worker(cancel_registry.clone(), &db_forwarder_sender, None),
+        );
+        let (exec_task, _close_tx) = ExecTask::new_test(
+            ExecConfig {
+                batch_size: 1,
+                lock_expiry: Duration::from_secs(3600),
+                tick_sleep: Duration::ZERO,
+                component_id: component_id.clone(),
+                task_limiter_cell: None,
+                executor_id: ExecutorId::generate(),
+                retry_config: ComponentRetryConfig::ZERO,
+                locking_strategy: LockingStrategy::ByFfqns,
+            },
+            worker,
+            sim_clock.clone_box(),
+            db_pool.clone(),
+            Arc::from([HTTP_GET_SUCCESSFUL_ACTIVITY]),
+        );
+
+        let execution_id = ExecutionId::generate();
+        let db_connection = db_pool.connection_test().await.unwrap();
+        db_connection
+            .create(CreateRequest {
+                created_at: sim_clock.now(),
+                execution_id: execution_id.clone(),
+                ffqn: HTTP_GET_SUCCESSFUL_ACTIVITY,
+                params: Params::from_json_values_test(vec![json!(uri)]),
+                parent: None,
+                metadata: concepts::ExecutionMetadata::empty(),
+                scheduled_at: sim_clock.now(),
+                component_id,
+                deployment_id: DEPLOYMENT_ID_DUMMY,
+                scheduled_by: None,
+                paused: false,
+                max_persisted_value_size_bytes: u64::MAX,
+            })
+            .await
+            .unwrap();
+
+        let progress = exec_task
+            .tick_test(sim_clock.now(), RunId::generate())
+            .await;
+        request_seen_rx.recv().await.unwrap();
+        cancel_registry
+            .request_activity_cancellation(
+                db_pool.connection().await.unwrap().as_ref(),
+                &execution_id,
+                sim_clock.now(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(1, progress.wait_for_tasks().await.len());
+
+        let exec_log = db_connection.get(&execution_id).await.unwrap();
+        let (failure, http_client_traces) = assert_matches!(
+            exec_log.last_event().event.clone(),
+            ExecutionRequest::Finished {
+                retval: SupportedFunctionReturnValue::ExecutionFailure(failure),
+                http_client_traces: Some(http_client_traces),
+                ..
+            } => (failure, http_client_traces)
+        );
+        assert_eq!(concepts::ExecutionFailureKind::Cancelled, failure.kind);
+        let trace = assert_matches!(http_client_traces.as_slice(), [trace] => trace);
+        assert_eq!(format!("{uri}/"), trace.req.uri);
+        assert_eq!(None, trace.resp);
+
         drop(db_connection);
         drop(exec_task);
         db_close.close().await;
