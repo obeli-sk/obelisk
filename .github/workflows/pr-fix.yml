@@ -156,7 +156,7 @@ jobs:
             wasm-cache-junit-default.xml-${{ runner.os }}-${{ steps.cpu.outputs.flags }}-
             wasm-cache-junit-default.xml-${{ runner.os }}-
 
-      - uses: kunobi-ninja/kache-action@061011817fd04b0e460f79d6bb3c115b1fc8f029 # main, post-v1: adds pr-comment input
+      - uses: kunobi-ninja/kache-action@66f8e9fa2c4dc1d4e3e1b2018a2cd8161ae41288 # main, post-v1: adds pr-comment input
         if: matrix.cache == 'kache'
         with:
           pr-comment: false
