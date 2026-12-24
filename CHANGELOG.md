@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, in `cancelling` until the activity's lock expires. It is finished as cancelled immediately.
 - HTTP traces of a cancelled activity attempt are kept instead of being dropped. A request that was
   still in flight has no response.
+- HTTP traces of a WASM activity attempt interrupted by a server shutdown or by closing its
+  deployment are kept as well.
 - Cron trackers created by 0.43.0-rc.11 and earlier that were never adopted, because their cron
   was not deployed again after the upgrade, can now be deleted. They must be deleted manually, one
   execution at a time, including non-terminal executions for pending trackers: retention and

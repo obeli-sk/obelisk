@@ -545,10 +545,11 @@ impl Worker for ActivityWorker {
                 });
             }
             _ = execution_interrupt_watcher.changed() => {
+                let traces = collect_http_traces(store.into_data().http_hooks.http_client_traces);
                 debug!("Executor closing");
                 return WorkerResult::Err(WorkerError::ActivityInterrupted {
-                    http_client_traces: None,
-                    version: version.clone(),
+                    http_client_traces: Some(traces),
+                    version,
                 })
             }
         }
@@ -1871,8 +1872,14 @@ pub(crate) mod tests {
         db_close.close().await;
     }
 
+    #[rstest]
+    #[case::cancelled(true, concepts::ExecutionFailureKind::Cancelled)]
+    #[case::executor_closing(false, concepts::ExecutionFailureKind::Uncategorized)]
     #[tokio::test]
-    async fn cancelled_activity_should_keep_http_traces() {
+    async fn interrupted_activity_should_keep_http_traces(
+        #[case] cancel: bool,
+        #[case] expected_kind: concepts::ExecutionFailureKind,
+    ) {
         use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
         test_utils::set_up();
         let sim_clock = SimClock::default();
@@ -1910,7 +1917,7 @@ pub(crate) mod tests {
             .unwrap()
             .into_worker(cancel_registry.clone(), &db_forwarder_sender, None),
         );
-        let (exec_task, _close_tx) = ExecTask::new_test(
+        let (exec_task, close_tx) = ExecTask::new_test(
             ExecConfig {
                 batch_size: 1,
                 lock_expiry: Duration::from_secs(3600),
@@ -1951,14 +1958,18 @@ pub(crate) mod tests {
             .tick_test(sim_clock.now(), RunId::generate())
             .await;
         request_seen_rx.recv().await.unwrap();
-        cancel_registry
-            .request_activity_cancellation(
-                db_pool.connection().await.unwrap().as_ref(),
-                &execution_id,
-                sim_clock.now(),
-            )
-            .await
-            .unwrap();
+        if cancel {
+            cancel_registry
+                .request_activity_cancellation(
+                    db_pool.connection().await.unwrap().as_ref(),
+                    &execution_id,
+                    sim_clock.now(),
+                )
+                .await
+                .unwrap();
+        } else {
+            close_tx.send(true).unwrap();
+        }
         assert_eq!(1, progress.wait_for_tasks().await.len());
 
         let exec_log = db_connection.get(&execution_id).await.unwrap();
@@ -1970,7 +1981,7 @@ pub(crate) mod tests {
                 ..
             } => (failure, http_client_traces)
         );
-        assert_eq!(concepts::ExecutionFailureKind::Cancelled, failure.kind);
+        assert_eq!(expected_kind, failure.kind);
         let trace = assert_matches!(http_client_traces.as_slice(), [trace] => trace);
         assert_eq!(format!("{uri}/"), trace.req.uri);
         assert_eq!(None, trace.resp);
