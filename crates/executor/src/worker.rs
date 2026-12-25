@@ -102,6 +102,12 @@ pub enum WorkerError {
         http_client_traces: Option<Vec<HttpClientTrace>>,
         version: Version,
     },
+    /// The activity run was torn down after its cancellation was requested.
+    #[error("activity cancelled")]
+    ActivityCancelled {
+        http_client_traces: Option<Vec<HttpClientTrace>>,
+        version: Version,
+    },
     #[error("execution yielded: {reason}")]
     ExecutionYielded {
         version: Version,
@@ -153,9 +159,6 @@ pub enum FatalError {
         value_kind: &'static str,
         limit: u64,
     },
-    // Applies to activities.
-    #[error("cancelled")]
-    Cancelled,
 }
 
 impl From<FatalError> for FinishedExecutionFailure {
@@ -199,11 +202,6 @@ impl From<FatalError> for FinishedExecutionFailure {
                 reason: Some(reason_generic),
                 kind: ExecutionFailureKind::Uncategorized,
                 detail,
-            },
-            FatalError::Cancelled => FinishedExecutionFailure {
-                kind: ExecutionFailureKind::Cancelled,
-                reason: None,
-                detail: None,
             },
         }
     }
@@ -250,11 +248,6 @@ impl From<&FatalError> for FinishedExecutionFailure {
                 reason: Some(reason_generic),
                 kind: ExecutionFailureKind::Uncategorized,
                 detail: detail.clone(),
-            },
-            FatalError::Cancelled => FinishedExecutionFailure {
-                kind: ExecutionFailureKind::Cancelled,
-                reason: None,
-                detail: None,
             },
         }
     }

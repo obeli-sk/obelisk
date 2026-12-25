@@ -1,6 +1,6 @@
 use crate::worker::{
-    ExecutionYieldReason, FatalError, RunFinished, Worker, WorkerContext, WorkerError,
-    WorkerResult, WorkerResultOk,
+    ExecutionYieldReason, RunFinished, Worker, WorkerContext, WorkerError, WorkerResult,
+    WorkerResultOk,
 };
 use assert_matches::assert_matches;
 use concepts::prefixed_ulid::{DeploymentId, RunId};
@@ -626,25 +626,26 @@ impl ExecTask {
         );
         debug!("Worker::run finished {worker_result:?}");
         let result_obtained_at = clock_fn.now();
-        if component_type == ComponentType::Activity
-            && matches!(
-                &worker_result,
-                WorkerResult::Err(WorkerError::FatalError(FatalError::Cancelled, _))
-            )
-        {
-            let db_conn = db_pool.connection().await?;
-            if let Some(append) = Self::cancelled_activity_to_append(
-                db_conn.as_ref(),
-                execution_id,
-                result_obtained_at,
-            )
-            .await?
-            {
-                trace!("Appending activity cancellation {append:?}");
-                append.append(db_conn.as_ref()).await?;
+        let worker_result = match worker_result {
+            WorkerResult::Err(WorkerError::ActivityCancelled {
+                http_client_traces, ..
+            }) => {
+                let db_conn = db_pool.connection().await?;
+                if let Some(append) = Self::cancelled_activity_to_append(
+                    db_conn.as_ref(),
+                    execution_id,
+                    result_obtained_at,
+                    http_client_traces,
+                )
+                .await?
+                {
+                    trace!("Appending activity cancellation {append:?}");
+                    append.append(db_conn.as_ref()).await?;
+                }
+                return Ok(());
             }
-            return Ok(());
-        }
+            worker_result => worker_result,
+        };
         match Self::worker_result_to_execution_event(
             component_type,
             execution_id,
@@ -661,8 +662,38 @@ impl ExecTask {
                     component_type,
                 );
                 debug!("Appending {append:?}");
-                let db_exec = db_pool.db_exec_conn().await?;
-                append.append(db_exec.as_ref()).await
+                let execution_id = append.execution_id.clone();
+                let version_after_cancellation_request = append.version.increment();
+                let http_client_traces = append.http_client_traces().cloned();
+                let db_conn = db_pool.connection().await?;
+                let res = append.append(db_conn.as_ref()).await;
+                if component_type == ComponentType::Activity
+                    && let Err(DbErrorWrite::NonRetriable(
+                        DbErrorWriteNonRetriable::VersionConflict { .. },
+                    )) = &res
+                {
+                    match db_conn.get(&execution_id).await {
+                        Ok(log)
+                            if log.pending_state.is_cancelling()
+                                && log.next_version == version_after_cancellation_request =>
+                        {
+                            let append = Self::cancelled_activity_append(
+                                &log,
+                                result_obtained_at,
+                                http_client_traces,
+                            );
+                            debug!(
+                                "Discarding the activity result that happened after cancel request was persisted, appending cancellation {append:?}"
+                            );
+                            return append.append(db_conn.as_ref()).await;
+                        }
+                        Ok(_) => {
+                            // Something else than cancel request was appended, e.g. timeout.
+                        }
+                        Err(err) => warn!("Cannot check for a cancellation request - {err:?}"),
+                    }
+                }
+                res
             }
             None => Ok(()),
         }
@@ -672,6 +703,7 @@ impl ExecTask {
         db_conn: &dyn DbConnection,
         execution_id: ExecutionId,
         result_obtained_at: Timestamp,
+        http_client_traces: Option<Vec<HttpClientTrace>>,
     ) -> Result<Option<Append>, DbErrorWrite> {
         let log = db_conn
             .get(&execution_id)
@@ -687,6 +719,18 @@ impl ExecTask {
             );
             return Ok(None);
         }
+        Ok(Some(Self::cancelled_activity_append(
+            &log,
+            result_obtained_at,
+            http_client_traces,
+        )))
+    }
+
+    fn cancelled_activity_append(
+        log: &ExecutionLog,
+        result_obtained_at: Timestamp,
+        http_client_traces: Option<Vec<HttpClientTrace>>,
+    ) -> Append {
         let result = SupportedFunctionReturnValue::ExecutionFailure(FinishedExecutionFailure {
             reason: None,
             kind: ExecutionFailureKind::Cancelled,
@@ -700,20 +744,20 @@ impl ExecTask {
                     result: result.clone(),
                 },
             );
-        Ok(Some(Append {
+        Append {
             created_at: result_obtained_at,
             primary_event: AppendRequest {
                 created_at: result_obtained_at,
                 event: ExecutionRequest::Finished {
                     retval: result,
-                    http_client_traces: None,
+                    http_client_traces,
                     http_response: None,
                 },
             },
-            execution_id,
-            version: log.next_version,
+            execution_id: log.execution_id.clone(),
+            version: log.next_version.clone(),
             child_finished,
-        }))
+        }
     }
 
     fn enforce_worker_result_limit(
@@ -994,10 +1038,8 @@ impl ExecTask {
                             new_version,
                         )
                     }
-                    WorkerError::FatalError(FatalError::Cancelled, _version) => {
-                        unreachable!(
-                            "activity Cancelled is handled before this match; workflows are cancelled via the driver and never return FatalError::Cancelled"
-                        )
+                    WorkerError::ActivityCancelled { .. } => {
+                        unreachable!("handled before converting the result")
                     }
                     WorkerError::FatalError(fatal_error, version) => {
                         warn!("Fatal worker error - {fatal_error:?}");
@@ -1069,6 +1111,21 @@ const fn persisted_value_origin(
 }
 
 impl Append {
+    fn http_client_traces(&self) -> Option<&Vec<HttpClientTrace>> {
+        match &self.primary_event.event {
+            ExecutionRequest::Finished {
+                http_client_traces, ..
+            }
+            | ExecutionRequest::TemporarilyFailed {
+                http_client_traces, ..
+            }
+            | ExecutionRequest::TemporarilyTimedOut {
+                http_client_traces, ..
+            } => http_client_traces.as_ref(),
+            _ => None,
+        }
+    }
+
     fn enforce_failure_diagnostic_limit(
         &mut self,
         limit: u64,
@@ -1276,12 +1333,17 @@ pub mod simple_worker {
 mod tests {
     use self::simple_worker::SimpleWorker;
     use super::*;
-    use crate::{expired_timers_watcher, worker::WorkerResult};
+    use crate::{
+        expired_timers_watcher,
+        worker::{FatalError, WorkerResult},
+    };
     use assert_matches::assert_matches;
     use async_trait::async_trait;
     use concepts::component_id::ComponentDigest;
     use concepts::prefixed_ulid::DEPLOYMENT_ID_DUMMY;
+    use concepts::storage::CancelOutcome;
     use concepts::storage::LockPendingResponse;
+    use concepts::storage::http_client_trace::RequestTrace;
     use concepts::storage::{
         CreateRequest, DbConnectionTest, JoinSetRequest, JoinSetResponse, JoinSetResponseEvent,
     };
@@ -2597,6 +2659,136 @@ mod tests {
                 .unwrap()
                 .1
                 .is_finished()
+        );
+
+        drop(db_connection);
+        drop(executor);
+        db_close.close().await;
+    }
+
+    /// Its cancellation is requested once it can no longer be interrupted.
+    struct CancelledWhileFinishingWorker {
+        db_pool: Arc<dyn DbPool>,
+        cancelled_at: Timestamp,
+        result: SupportedFunctionReturnValue,
+        http_client_traces: Vec<HttpClientTrace>,
+        exported: [FunctionMetadata; 1],
+    }
+
+    #[async_trait]
+    impl Worker for CancelledWhileFinishingWorker {
+        async fn run(&self, ctx: WorkerContext) -> WorkerResult {
+            let outcome = self
+                .db_pool
+                .connection()
+                .await
+                .unwrap()
+                .append_activity_cancellation_requested(&ctx.execution_id, self.cancelled_at)
+                .await
+                .unwrap();
+            assert_eq!(CancelOutcome::CancelRequested, outcome);
+            WorkerResult::Ok(WorkerResultOk::RunFinished(RunFinished {
+                retval: self.result.clone(),
+                version: ctx.version,
+                http_client_traces: Some(self.http_client_traces.clone()),
+            }))
+        }
+
+        fn exported_functions_noext(&self) -> &[FunctionMetadata] {
+            &self.exported
+        }
+    }
+
+    #[expand_enum_database]
+    #[rstest]
+    #[tokio::test]
+    async fn activity_cancelled_while_finishing_should_not_wait_for_lock_expiry(
+        database: Database,
+        #[values(
+            SUPPORTED_RETURN_VALUE_OK_EMPTY,
+            SupportedFunctionReturnValue::Err(None)
+        )]
+        result: SupportedFunctionReturnValue,
+    ) {
+        set_up();
+        let sim_clock = SimClock::default();
+        let (_guard, db_pool, db_close) = database.set_up().await;
+        let http_client_traces = vec![HttpClientTrace {
+            req: RequestTrace {
+                sent_at: sim_clock.now(),
+                uri: "http://localhost/".to_string(),
+                method: "POST".to_string(),
+            },
+            resp: None,
+        }];
+        let worker = Arc::new(CancelledWhileFinishingWorker {
+            db_pool: db_pool.clone(),
+            cancelled_at: sim_clock.now(),
+            result,
+            http_client_traces: http_client_traces.clone(),
+            exported: [FunctionMetadata {
+                ffqn: FFQN_SOME,
+                parameter_types: ParameterTypes::default(),
+                return_type: RETURN_TYPE_DUMMY,
+                extension: None,
+                submittable: true,
+            }],
+        });
+        let execution_id = ExecutionId::generate();
+        let db_connection = db_pool.connection_test().await.unwrap();
+        db_connection
+            .create(CreateRequest {
+                created_at: sim_clock.now(),
+                execution_id: execution_id.clone(),
+                ffqn: FFQN_SOME,
+                params: Params::empty(),
+                parent: None,
+                metadata: concepts::ExecutionMetadata::empty(),
+                scheduled_at: sim_clock.now(),
+                component_id: ComponentId::dummy_activity(),
+                deployment_id: DEPLOYMENT_ID_DUMMY,
+                scheduled_by: None,
+                paused: false,
+                max_persisted_value_size_bytes: u64::MAX,
+            })
+            .await
+            .unwrap();
+        let ffqns = super::extract_exported_ffqns_noext(worker.as_ref());
+        let (executor, _close_tx) = ExecTask::new_test(
+            ExecConfig {
+                batch_size: 1,
+                lock_expiry: Duration::from_secs(120),
+                tick_sleep: Duration::ZERO,
+                component_id: ComponentId::dummy_activity(),
+                task_limiter_cell: None,
+                executor_id: ExecutorId::generate(),
+                retry_config: ComponentRetryConfig {
+                    max_retries: Some(1),
+                    retry_exp_backoff: Duration::from_secs(1),
+                },
+                locking_strategy: LockingStrategy::ByFfqns,
+            },
+            worker,
+            sim_clock.clone_box(),
+            db_pool.clone(),
+            ffqns,
+        );
+        let executed = executor
+            .tick_test_await(sim_clock.now(), RunId::generate())
+            .await;
+        assert_eq!(vec![execution_id.clone()], executed);
+
+        let log = db_connection.get(&execution_id).await.unwrap();
+        assert_matches!(
+            log.last_event().event,
+            ExecutionRequest::Finished {
+                retval: SupportedFunctionReturnValue::ExecutionFailure(FinishedExecutionFailure {
+                    kind: ExecutionFailureKind::Cancelled,
+                    ..
+                }),
+                http_client_traces: Some(ref found),
+                ..
+            } if *found == http_client_traces
         );
 
         drop(db_connection);
