@@ -1962,6 +1962,7 @@ pub(crate) struct HttpServerToml {
     #[serde(default)]
     pub(crate) listening_addr: Option<SocketAddr>,
     /// Public URL of this server, exposed to apps through the `http-server-url` `public_env` source.
+    /// Webhook requests addressed to its host and port get its scheme in their request URL.
     #[serde(default, deserialize_with = "deserialize_public_url")]
     pub(crate) public_url: Option<String>,
     /// Trusted OIDC issuers whose bearer JWTs this listener accepts.

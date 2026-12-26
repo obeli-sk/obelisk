@@ -196,6 +196,7 @@ use wasm_workers::registry::ReplayWorkerRegistry;
 use wasm_workers::registry::WitOrigin;
 use wasm_workers::v8_executor::V8Executor;
 use wasm_workers::v8_interrupt_ticker::V8InterruptTicker;
+use wasm_workers::webhook::public_origin::PublicOrigin;
 use wasm_workers::webhook::webhook_registry::WebhookRegistry;
 use wasm_workers::webhook::webhook_trigger;
 use wasm_workers::webhook::webhook_trigger::MethodAwareRouter;
@@ -5133,6 +5134,13 @@ async fn start_http_servers(
             })?;
         let server_addr = tcp_listener.local_addr()?;
         let server_auth = crate::server::auth::HttpServerAuth::new(http_server, api_auth)?;
+        let public_origin = http_server
+            .public_url
+            .as_deref()
+            .map(PublicOrigin::parse)
+            .transpose()
+            .with_context(|| format!("invalid `public_url` of `{}`", http_server.name))?
+            .map(Arc::new);
         info!(
             "HTTP server `{}` is listening on http://{server_addr}{}",
             http_server.name,
@@ -5158,6 +5166,7 @@ async fn start_http_servers(
                     termination_watcher.clone(),
                     http_activity.clone(),
                     server_auth.map(|auth| auth as Arc<dyn webhook_trigger::WebhookRequestAuth>),
+                    public_origin,
                     webhook_tasks.clone(),
                 ),
             )
