@@ -3,6 +3,7 @@ use crate::envvar::EnvVar;
 use crate::http_hooks::{HttpClientTracesContainer, HttpHooks, SystemEventSink};
 use crate::std_output_stream::{LogStream, StdOutput, StdOutputConfig, StdOutputConfigWithSender};
 use crate::webhook::native_v8_webhook_runtime::NativeV8Imports;
+use crate::webhook::public_origin::{PublicOrigin, absolute_uri};
 use crate::webhook::webhook_registry::WebhookStateWatcher;
 use crate::webhook::webhook_trigger::types::{
     GetErrorTrappable, GetStatusErrorTrappable, ScheduleJsonErrorTrappable, TryGetErrorTrappable,
@@ -639,6 +640,7 @@ pub async fn server(
     mut server_termination_watcher: watch::Receiver<()>,
     http_activity: utils::http_activity::HttpActivity,
     server_auth: Option<Arc<dyn WebhookRequestAuth>>,
+    public_origin: Option<Arc<PublicOrigin>>,
     webhook_tasks: TaskTracker,
 ) -> Result<(), WebhookServerError> {
     // Owner of the locks of this server's webhook executions.
@@ -674,6 +676,7 @@ pub async fn server(
                 let log_forwarder_sender = log_forwarder_sender.clone();
                 let http_activity = http_activity.clone();
                 let server_auth = server_auth.clone();
+                let public_origin = public_origin.clone();
                 let webhook_tasks = webhook_tasks.clone();
                 async move {
                     let (connection_drop_sender, connection_drop_watcher) = watch::channel(());
@@ -705,6 +708,7 @@ pub async fn server(
                                         max_stream_duration: state.max_stream_duration,
                                         persist_on_outbound_http: state.persist_on_outbound_http,
                                         server_auth: server_auth.clone(),
+                                        public_origin: public_origin.clone(),
                                         webhook_tasks: webhook_tasks.clone(),
                                         executor_id,
                                     };
@@ -2568,6 +2572,7 @@ struct RequestHandler {
     max_stream_duration: Duration,
     persist_on_outbound_http: bool,
     server_auth: Option<Arc<dyn WebhookRequestAuth>>,
+    public_origin: Option<Arc<PublicOrigin>>,
     webhook_tasks: TaskTracker,
     executor_id: ExecutorId,
 }
@@ -2741,6 +2746,11 @@ impl RequestHandler {
         {
             return Ok(response);
         }
+        if let Some(public_origin) = &self.public_origin
+            && let Some(uri) = public_origin.absolute_uri(req.uri(), req.headers())
+        {
+            *req.uri_mut() = uri;
+        }
         if let Some(instance_match) = self.router.find(req.method(), req.uri()) {
             let found_instance = instance_match.handler();
             // One permit for the matched endpoint's runtime, before the body is read. An
@@ -2836,10 +2846,15 @@ impl RequestHandler {
                 WebhookProxyPre::P2(proxy_pre) => {
                     let (guest_sender, guest_receiver) = tokio::sync::oneshot::channel();
                     let (sender, receiver) = tokio::sync::oneshot::channel();
+                    let scheme = match req.uri().scheme_str() {
+                        None | Some("http") => Scheme::Http,
+                        Some("https") => Scheme::Https,
+                        Some(other) => Scheme::Other(other.to_owned()),
+                    };
                     let req = store
                         .data_mut()
                         .http()
-                        .new_incoming_request(Scheme::Http, req)
+                        .new_incoming_request(scheme, req)
                         .map_err(|err| HandleRequestError::IncomingRequestError(err.into()))?;
                     let out = store
                         .data_mut()
@@ -2931,6 +2946,10 @@ impl RequestHandler {
                         .instantiate_async(&mut store)
                         .await
                         .map_err(|err| HandleRequestError::InstantiationError(err.into()))?;
+                    // Unlike P2, wasmtime does not fall back to the `Host` header.
+                    if let Some(uri) = absolute_uri(req.uri(), req.headers()) {
+                        *req.uri_mut() = uri;
+                    }
                     let (req, request_io) = wasmtime_wasi_http::p3::Request::from_http(
                         store.data_mut().http().hooks,
                         req,
@@ -3445,48 +3464,36 @@ pub(crate) mod tests {
         LimitedSized,
     }
 
-    #[rstest::rstest]
-    #[tokio::test]
-    async fn wasm_webhook_streams_response_body(
-        #[values(
-            WasmStreamEnd::Complete,
-            WasmStreamEnd::Limited,
-            WasmStreamEnd::LimitedSized
-        )]
-        end: WasmStreamEnd,
-        #[values(false, true)] p3: bool,
-    ) {
+    struct WasmWebhookServer {
+        server: tokio::task::JoinHandle<Result<(), super::WebhookServerError>>,
+        server_addr: std::net::SocketAddr,
+        webhook_tasks: tokio_util::task::TaskTracker,
+        db_close: db_tests::DbPoolCloseableWrapper,
+        _db_guard: db_tests::DbGuard,
+        _server_termination_sender: tokio::sync::watch::Sender<()>,
+        _state_sender: tokio::sync::watch::Sender<std::sync::Arc<super::WebhookServerState>>,
+    }
+
+    async fn start_wasm_webhook_server(
+        p3: bool,
+        max_stream_duration: std::time::Duration,
+        public_url: Option<&str>,
+    ) -> WasmWebhookServer {
         use crate::http_hooks::ConfigSectionHint;
         use crate::testing_fn_registry::TestingFnRegistry;
+        use crate::webhook::public_origin::PublicOrigin;
         use crate::webhook::webhook_trigger::{
             self, WebhookEndpointCompiled, WebhookEndpointConfig, WebhookServerState,
         };
         use concepts::component_id::ComponentDigest;
         use concepts::prefixed_ulid::DEPLOYMENT_ID_DUMMY;
-        use concepts::storage::DbPoolCloseable;
         use concepts::time::{ClockFn, TokioSleep};
         use concepts::{ComponentId, StrVariant};
         use std::sync::Arc;
         use std::time::Duration;
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        use tokio::net::{TcpListener, TcpStream};
+        use tokio::net::TcpListener;
         use tokio::sync::{mpsc, watch};
 
-        // Read until `needle` shows up, failing if the server holds the body back.
-        async fn read_until(stream: &mut TcpStream, received: &mut Vec<u8>, needle: &str) {
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while !String::from_utf8_lossy(received).contains(needle) {
-                    let mut buf = [0; 1024];
-                    let n = stream.read(&mut buf).await.unwrap();
-                    assert_ne!(0, n, "connection closed before {needle:?}");
-                    received.extend_from_slice(&buf[..n]);
-                }
-            })
-            .await
-            .unwrap_or_else(|_| panic!("timed out waiting for {needle:?}"));
-        }
-
-        test_utils::set_up();
         let wasm_file = if p3 {
             test_programs_wasip3_webhook_builder::TEST_PROGRAMS_WASIP3_WEBHOOK
         } else {
@@ -3529,24 +3536,20 @@ pub(crate) mod tests {
         .unwrap();
         let mut router = MethodAwareRouter::default();
         router.add(Some(Method::POST), "/echo", instance.clone());
-        router.add(Some(Method::POST), "/sized-echo", instance);
-        let limited = end != WasmStreamEnd::Complete;
-        let (_guard, db_pool, db_close) = db_tests::Database::Sqlite.set_up().await;
+        router.add(Some(Method::POST), "/sized-echo", instance.clone());
+        router.add(Some(Method::GET), "/url", instance);
+        let (db_guard, db_pool, db_close) = db_tests::Database::Sqlite.set_up().await;
         let tcp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let server_addr = tcp_listener.local_addr().unwrap();
-        let (_server_termination_sender, server_termination_watcher) = watch::channel(());
-        let (_state_sender, state_watcher) = watch::channel(Arc::new(WebhookServerState {
+        let (server_termination_sender, server_termination_watcher) = watch::channel(());
+        let (state_sender, state_watcher) = watch::channel(Arc::new(WebhookServerState {
             deployment_id: DEPLOYMENT_ID_DUMMY,
             policy_event_id: concepts::prefixed_ulid::SystemEventId::generate(),
             router: Arc::new(router),
             fn_registry,
             max_persisted_value_size_bytes: 1024,
             request_timeout: Duration::from_secs(30),
-            max_stream_duration: if limited {
-                Duration::from_millis(500)
-            } else {
-                Duration::from_secs(600)
-            },
+            max_stream_duration,
             persist_on_outbound_http: false,
         }));
         let (log_sender, _log_receiver) = mpsc::channel(1);
@@ -3564,8 +3567,130 @@ pub(crate) mod tests {
             server_termination_watcher,
             utils::http_activity::HttpActivity::default(),
             None,
+            public_url.map(|url| Arc::new(PublicOrigin::parse(url).unwrap())),
             webhook_tasks.clone(),
         ));
+        WasmWebhookServer {
+            server,
+            server_addr,
+            webhook_tasks,
+            db_close,
+            _db_guard: db_guard,
+            _server_termination_sender: server_termination_sender,
+            _state_sender: state_sender,
+        }
+    }
+
+    const PUBLIC_URL: &str = "https://app.example";
+
+    /// Sends HTTP/1.1 and HTTP/2 requests to `/url`, answered with the request URL, to a server with [`PUBLIC_URL`].
+    async fn assert_request_urls(server_addr: std::net::SocketAddr) {
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
+        for (host, expected) in [
+            ("app.example", "https://app.example/url?a=b"),
+            ("app.example:9091", "http://app.example:9091/url?a=b"),
+        ] {
+            let response = reqwest::Client::new()
+                .get(format!("http://{server_addr}/url?a=b"))
+                .header(hyper::header::HOST, host)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.text().await.unwrap(), expected);
+        }
+
+        // HTTP/2 carries the URL as `:scheme` and `:authority`.
+        let stream = tokio::net::TcpStream::connect(server_addr).await.unwrap();
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        let connection = tokio::spawn(connection);
+        for (url, expected) in [
+            ("http://app.example/url?a=b", "https://app.example/url?a=b"),
+            (
+                "http://other.example/url?a=b",
+                "http://other.example/url?a=b",
+            ),
+            (
+                "https://other.example/url?a=b",
+                "https://other.example/url?a=b",
+            ),
+        ] {
+            let request = hyper::Request::get(url)
+                .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+                .unwrap();
+            let response = sender.send_request(request).await.unwrap();
+            let body = http_body_util::BodyExt::collect(response.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            assert_eq!(body, expected);
+        }
+        connection.abort();
+    }
+
+    #[rstest::rstest]
+    #[tokio::test]
+    async fn wasm_webhook_request_url_uses_public_scheme(#[values(false, true)] p3: bool) {
+        use concepts::storage::DbPoolCloseable;
+
+        test_utils::set_up();
+        let server =
+            start_wasm_webhook_server(p3, std::time::Duration::from_secs(600), Some(PUBLIC_URL))
+                .await;
+        assert_request_urls(server.server_addr).await;
+        server.server.abort();
+        server.db_close.close().await;
+    }
+
+    #[rstest::rstest]
+    #[tokio::test]
+    async fn wasm_webhook_streams_response_body(
+        #[values(
+            WasmStreamEnd::Complete,
+            WasmStreamEnd::Limited,
+            WasmStreamEnd::LimitedSized
+        )]
+        end: WasmStreamEnd,
+        #[values(false, true)] p3: bool,
+    ) {
+        use concepts::storage::DbPoolCloseable;
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpStream;
+
+        // Read until `needle` shows up, failing if the server holds the body back.
+        async fn read_until(stream: &mut TcpStream, received: &mut Vec<u8>, needle: &str) {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while !String::from_utf8_lossy(received).contains(needle) {
+                    let mut buf = [0; 1024];
+                    let n = stream.read(&mut buf).await.unwrap();
+                    assert_ne!(0, n, "connection closed before {needle:?}");
+                    received.extend_from_slice(&buf[..n]);
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out waiting for {needle:?}"));
+        }
+
+        test_utils::set_up();
+        let limited = end != WasmStreamEnd::Complete;
+        let max_stream_duration = if limited {
+            Duration::from_millis(500)
+        } else {
+            Duration::from_secs(600)
+        };
+        // Bound first, so that the fields not listed below live until the end of the test.
+        let wasm_server = start_wasm_webhook_server(p3, max_stream_duration, None).await;
+        let WasmWebhookServer {
+            server,
+            server_addr,
+            webhook_tasks,
+            db_close,
+            ..
+        } = wasm_server;
 
         let mut stream = TcpStream::connect(server_addr).await.unwrap();
         let path = if end == WasmStreamEnd::LimitedSized {
@@ -3810,6 +3935,7 @@ pub(crate) mod tests {
                     wasm_cell,
                     server_termination_watcher,
                     utils::http_activity::HttpActivity::default(),
+                    None,
                     None,
                     tokio_util::task::TaskTracker::new(),
                 ));
@@ -4339,6 +4465,7 @@ pub(crate) mod tests {
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
                 None,
+                None,
                 tokio_util::task::TaskTracker::new(),
             ));
 
@@ -4535,6 +4662,7 @@ pub(crate) mod tests {
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
                 None,
+                None,
                 tokio_util::task::TaskTracker::new(),
             ));
 
@@ -4563,6 +4691,8 @@ pub(crate) mod tests {
         use crate::engines::{EngineConfig, Engines};
         use crate::std_output_stream::StdOutputConfig;
         use crate::testing_fn_registry::TestingFnRegistry;
+        use crate::webhook::public_origin::PublicOrigin;
+        use crate::webhook::webhook_trigger::tests::{PUBLIC_URL, assert_request_urls};
         use crate::webhook::webhook_trigger::{
             self, MethodAwareRouter, WebhookEndpointCompiled, WebhookEndpointConfig,
             WebhookEndpointJsConfig, WebhookJsRuntime, WebhookServerError, WebhookServerState,
@@ -4633,7 +4763,8 @@ pub(crate) mod tests {
             SocketAddr,
             WatchGuard,
         ) {
-            start_js_webhook_server_with_runtime_and_env(source, runtime, Arc::from([]), "").await
+            start_js_webhook_server_with_runtime_and_env(source, runtime, Arc::from([]), "", None)
+                .await
         }
 
         async fn start_js_webhook_server_with_runtime_and_env(
@@ -4641,6 +4772,7 @@ pub(crate) mod tests {
             runtime: WebhookJsRuntime,
             env_vars: Arc<[crate::envvar::EnvVar]>,
             route: &str,
+            public_url: Option<&str>,
         ) -> (
             tokio::task::JoinSet<Result<(), WebhookServerError>>,
             SocketAddr,
@@ -4727,6 +4859,7 @@ pub(crate) mod tests {
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
                 None,
+                public_url.map(|url| Arc::new(PublicOrigin::parse(url).unwrap())),
                 tokio_util::task::TaskTracker::new(),
             ));
             (
@@ -5071,6 +5204,7 @@ pub(crate) mod tests {
                 None,
                 server_termination_watcher,
                 utils::http_activity::HttpActivity::default(),
+                None,
                 None,
                 tokio_util::task::TaskTracker::new(),
             ));
@@ -6525,6 +6659,24 @@ pub(crate) mod tests {
             assert_eq!((status, body.as_str()), (200, "proxied"));
         }
 
+        #[rstest::rstest]
+        #[tokio::test]
+        async fn webhook_js_request_url_uses_public_scheme(
+            #[values(WebhookJsRuntime::BoaWasm, WebhookJsRuntime::V8)] runtime: WebhookJsRuntime,
+        ) {
+            test_utils::set_up();
+            let (_server, server_addr, _termination_sender) =
+                start_js_webhook_server_with_runtime_and_env(
+                    "export default (request) => new Response(request.url);",
+                    runtime,
+                    Arc::from([]),
+                    "",
+                    Some(PUBLIC_URL),
+                )
+                .await;
+            assert_request_urls(server_addr).await;
+        }
+
         #[tokio::test]
         async fn webhook_js_env_var() {
             test_utils::set_up();
@@ -6550,6 +6702,7 @@ pub(crate) mod tests {
                         runtime,
                         env_vars,
                         "/items/:item-id",
+                        None,
                     )
                     .await;
                 let resp = reqwest::get(format!("http://{server_addr}/items/42"))
@@ -6836,6 +6989,7 @@ pub(crate) mod tests {
                     None,
                     server_termination_watcher,
                     utils::http_activity::HttpActivity::default(),
+                    None,
                     None,
                     tokio_util::task::TaskTracker::new(),
                 ));

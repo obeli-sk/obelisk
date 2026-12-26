@@ -1561,7 +1561,7 @@
           "default": null
         },
         "public_url": {
-          "description": "Public URL of this server, exposed to apps through the `http-server-url` `public_env` source.",
+          "description": "Public URL of this server, exposed to apps through the `http-server-url` `public_env` source.\nWebhook requests addressed to its host and port get its scheme in their request URL.",
           "type": [
             "string",
             "null"

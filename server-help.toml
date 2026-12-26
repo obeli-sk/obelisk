@@ -23,6 +23,7 @@
 # http_server.internal.enabled = true            # Webhooks meant to sit behind authentication, e.g. a protecting proxy.
 # http_server.internal.listening_addr = "127.0.0.1:9091"
 ## Public URL of any HTTP server, for the app's `http-server-url` public_env source; defaults to the local listener URL.
+## Webhook requests whose `Host` matches its host and port get its scheme (e.g. `https` behind a TLS proxy) in their request URL.
 # http_server.internal.public_url = "https://internal--my-app.obelisk.works"
 ## A server without `oidc` or `api_auth` accepts requests without credentials, so it starts only when
 ## app.toml lists it in `public_http_servers`. The reserved `internal` server instead requires `--dev`.

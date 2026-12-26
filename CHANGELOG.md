@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(webhook)* The request URL seen by a webhook, such as `request.url` in JavaScript, and the recorded
+  one use the scheme of `http_server.<name>.public_url` when the request's host and port match it.
+  Behind a proxy that terminates TLS, the URL now starts with `https://` instead of `http://`.
+- *(webhook)* WASIp3 webhooks receive the scheme and authority of HTTP/1.1 requests, taken from the
+  `Host` header like in WASIp2. Both were missing.
+- *(webhook)* WASIp2 webhooks, including JavaScript ones on the Boa runtime, receive the scheme of
+  HTTP/2 requests, like other webhooks. It was always `http`.
 - Cancelling an activity just as its attempt finishes no longer leaves it, and the workflow awaiting
   it, in `cancelling` until the activity's lock expires. It is finished as cancelled immediately.
 - HTTP traces of a cancelled activity attempt are kept instead of being dropped. A request that was

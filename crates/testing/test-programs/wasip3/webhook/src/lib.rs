@@ -1,4 +1,4 @@
-use wasip3::http::types::{ErrorCode, Fields, Request, Response};
+use wasip3::http::types::{ErrorCode, Fields, Request, Response, Scheme};
 use wasip3::wit_bindgen::StreamResult;
 use wasip3::{wit_bindgen, wit_future, wit_stream};
 
@@ -10,6 +10,17 @@ impl wasip3::exports::http::handler::Guest for Component {
         // `/sized-echo` declares a body longer than it will ever send.
         let sized = path.as_deref() == Some("/sized-echo");
         let echo = sized || path.as_deref() == Some("/echo");
+        let greeting = if path.as_deref().is_some_and(|path| path.starts_with("/url")) {
+            let scheme = match request.get_scheme() {
+                Some(Scheme::Http) => "http",
+                Some(Scheme::Https) => "https",
+                Some(Scheme::Other(_)) | None => "",
+            };
+            let authority = request.get_authority().unwrap_or_default();
+            format!("{scheme}://{authority}{}", path.unwrap_or_default())
+        } else {
+            "Hello from WASIp3".to_string()
+        };
         let (mut body_tx, body_rx) = wit_stream::new();
         let (body_result_tx, body_result_rx) = wit_future::new(|| Ok(None));
         let headers = Fields::new();
@@ -38,7 +49,7 @@ impl wasip3::exports::http::handler::Guest for Component {
             });
         } else {
             wit_bindgen::spawn_local(async move {
-                let remaining = body_tx.write_all(b"Hello from WASIp3".to_vec()).await;
+                let remaining = body_tx.write_all(greeting.into_bytes()).await;
                 assert!(remaining.is_empty());
             });
         }
