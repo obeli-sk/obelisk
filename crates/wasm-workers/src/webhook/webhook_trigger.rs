@@ -3,7 +3,7 @@ use crate::envvar::EnvVar;
 use crate::http_hooks::{HttpClientTracesContainer, HttpHooks, SystemEventSink};
 use crate::std_output_stream::{LogStream, StdOutput, StdOutputConfig, StdOutputConfigWithSender};
 use crate::webhook::native_v8_webhook_runtime::NativeV8Imports;
-use crate::webhook::public_origin::PublicOrigin;
+use crate::webhook::public_origin::{PublicOrigin, absolute_uri};
 use crate::webhook::webhook_registry::WebhookStateWatcher;
 use crate::webhook::webhook_trigger::types::{
     GetErrorTrappable, GetStatusErrorTrappable, ScheduleJsonErrorTrappable, TryGetErrorTrappable,
@@ -2945,6 +2945,10 @@ impl RequestHandler {
                         .instantiate_async(&mut store)
                         .await
                         .map_err(|err| HandleRequestError::InstantiationError(err.into()))?;
+                    // Unlike P2, wasmtime does not fall back to the `Host` header.
+                    if let Some(uri) = absolute_uri(req.uri(), req.headers()) {
+                        *req.uri_mut() = uri;
+                    }
                     let (req, request_io) = wasmtime_wasi_http::p3::Request::from_http(
                         store.data_mut().http().hooks,
                         req,
@@ -3594,38 +3598,16 @@ pub(crate) mod tests {
         }
     }
 
+    #[rstest::rstest]
     #[tokio::test]
-    async fn wasip2_webhook_request_url_uses_public_scheme() {
+    async fn wasm_webhook_request_url_uses_public_scheme(#[values(false, true)] p3: bool) {
         use concepts::storage::DbPoolCloseable;
 
         test_utils::set_up();
         let server =
-            start_wasm_webhook_server(false, std::time::Duration::from_secs(600), Some(PUBLIC_URL))
+            start_wasm_webhook_server(p3, std::time::Duration::from_secs(600), Some(PUBLIC_URL))
                 .await;
         assert_request_urls(server.server_addr).await;
-        server.server.abort();
-        server.db_close.close().await;
-    }
-
-    // Unlike WASIp2, a request not addressed to `public_url` has no scheme or authority.
-    #[tokio::test]
-    async fn wasip3_webhook_request_url_uses_public_scheme() {
-        use concepts::storage::DbPoolCloseable;
-
-        test_utils::set_up();
-        let server =
-            start_wasm_webhook_server(true, std::time::Duration::from_secs(600), Some(PUBLIC_URL))
-                .await;
-        let response = reqwest::Client::new()
-            .get(format!("http://{}/url?a=b", server.server_addr))
-            .header(hyper::header::HOST, "app.example")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(
-            response.text().await.unwrap(),
-            "https://app.example/url?a=b"
-        );
         server.server.abort();
         server.db_close.close().await;
     }

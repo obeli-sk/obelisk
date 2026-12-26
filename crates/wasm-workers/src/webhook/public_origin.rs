@@ -14,23 +14,36 @@ impl PublicOrigin {
 
     /// Absolute URI with the public scheme, if the request is addressed to this origin.
     pub(super) fn absolute_uri(&self, uri: &Uri, headers: &HeaderMap) -> Option<Uri> {
-        let authority = match uri.authority() {
-            Some(authority) => authority.clone(),
-            None => Authority::try_from(headers.get(hyper::header::HOST)?.as_bytes()).ok()?,
-        };
-        if authority.as_str().contains('@') {
-            return None;
-        }
+        let authority = request_authority(uri, headers)?;
         // Parsing with the public scheme makes a missing port mean that scheme's default.
         let requested = Url::parse(&format!("{}://{authority}", self.0.scheme())).ok()?;
         if requested.origin() != self.0.origin() {
             return None;
         }
-        let mut parts = uri.clone().into_parts();
-        parts.scheme = Some(Scheme::try_from(self.0.scheme()).ok()?);
-        parts.authority = Some(authority);
-        Uri::from_parts(parts).ok()
+        let scheme = Scheme::try_from(self.0.scheme()).ok()?;
+        with_origin(uri, scheme, authority)
     }
+}
+
+/// Absolute URI of a request, `http` unless the URI has a scheme. `None` without a valid authority.
+pub(super) fn absolute_uri(uri: &Uri, headers: &HeaderMap) -> Option<Uri> {
+    let scheme = uri.scheme().cloned().unwrap_or(Scheme::HTTP);
+    with_origin(uri, scheme, request_authority(uri, headers)?)
+}
+
+fn request_authority(uri: &Uri, headers: &HeaderMap) -> Option<Authority> {
+    let authority = match uri.authority() {
+        Some(authority) => authority.clone(),
+        None => Authority::try_from(headers.get(hyper::header::HOST)?.as_bytes()).ok()?,
+    };
+    (!authority.as_str().contains('@')).then_some(authority)
+}
+
+fn with_origin(uri: &Uri, scheme: Scheme, authority: Authority) -> Option<Uri> {
+    let mut parts = uri.clone().into_parts();
+    parts.scheme = Some(scheme);
+    parts.authority = Some(authority);
+    Uri::from_parts(parts).ok()
 }
 
 #[cfg(test)]
