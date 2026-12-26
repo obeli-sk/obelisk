@@ -2746,13 +2746,9 @@ impl RequestHandler {
         {
             return Ok(response);
         }
-        let mut scheme = Scheme::Http;
         if let Some(public_origin) = &self.public_origin
             && let Some(uri) = public_origin.absolute_uri(req.uri(), req.headers())
         {
-            if uri.scheme() == Some(&hyper::http::uri::Scheme::HTTPS) {
-                scheme = Scheme::Https;
-            }
             *req.uri_mut() = uri;
         }
         if let Some(instance_match) = self.router.find(req.method(), req.uri()) {
@@ -2850,6 +2846,11 @@ impl RequestHandler {
                 WebhookProxyPre::P2(proxy_pre) => {
                     let (guest_sender, guest_receiver) = tokio::sync::oneshot::channel();
                     let (sender, receiver) = tokio::sync::oneshot::channel();
+                    let scheme = match req.uri().scheme_str() {
+                        None | Some("http") => Scheme::Http,
+                        Some("https") => Scheme::Https,
+                        Some(other) => Scheme::Other(other.to_owned()),
+                    };
                     let req = store
                         .data_mut()
                         .http()
@@ -3582,8 +3583,10 @@ pub(crate) mod tests {
 
     const PUBLIC_URL: &str = "https://app.example";
 
-    /// Sends requests to `/url`, answered with the request URL, to a server with [`PUBLIC_URL`].
+    /// Sends HTTP/1.1 and HTTP/2 requests to `/url`, answered with the request URL, to a server with [`PUBLIC_URL`].
     async fn assert_request_urls(server_addr: std::net::SocketAddr) {
+        use hyper_util::rt::{TokioExecutor, TokioIo};
+
         for (host, expected) in [
             ("app.example", "https://app.example/url?a=b"),
             ("app.example:9091", "http://app.example:9091/url?a=b"),
@@ -3596,6 +3599,36 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(response.text().await.unwrap(), expected);
         }
+
+        // HTTP/2 carries the URL as `:scheme` and `:authority`.
+        let stream = tokio::net::TcpStream::connect(server_addr).await.unwrap();
+        let (mut sender, connection) =
+            hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+                .await
+                .unwrap();
+        let connection = tokio::spawn(connection);
+        for (url, expected) in [
+            ("http://app.example/url?a=b", "https://app.example/url?a=b"),
+            (
+                "http://other.example/url?a=b",
+                "http://other.example/url?a=b",
+            ),
+            (
+                "https://other.example/url?a=b",
+                "https://other.example/url?a=b",
+            ),
+        ] {
+            let request = hyper::Request::get(url)
+                .body(http_body_util::Empty::<hyper::body::Bytes>::new())
+                .unwrap();
+            let response = sender.send_request(request).await.unwrap();
+            let body = http_body_util::BodyExt::collect(response.into_body())
+                .await
+                .unwrap()
+                .to_bytes();
+            assert_eq!(body, expected);
+        }
+        connection.abort();
     }
 
     #[rstest::rstest]
