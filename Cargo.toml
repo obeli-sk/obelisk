@@ -262,7 +262,7 @@ assert_matches = "1.5.0"
 async-trait = "0.1"
 axum = { version = "0.8.9", features = ["http2", "multipart"] }
 axum-accept = "0.0.7"
-axum-extra = { version = "0.12.6", features = ["query"] }
+axum-extra = { version = "0.12.7", features = ["query"] }
 base64 = "0.22.1" # keep on 0.22 to match axum/hyper-util; only reqwest/oci pull 0.23
 bytes = "1.12.2"
 cargo_metadata = "0.23"
@@ -307,7 +307,7 @@ insta = { version = "1.49.0", features = ["json"] }
 itertools = "0.15"
 jsonwebtoken = { version = "10", default-features = false } # keep in sync with oci-client's jsonwebtoken
 rpassword = "7.5.5"
-libc = "0.2.191"
+libc = "0.2.192"
 oci-client = { version = "0.17.0", default-features = false }
 oci-wasm = { version = "0.6.0", default-features = false } # Dependent on matching oci-client
 olpc-cjson = "0.1.4" # keep in sync with oci-client
