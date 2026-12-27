@@ -5,8 +5,8 @@ litecli litecli, version 1.17.1
 litestream 0.5.19
 nixpkgs-fmt 1.3.0
 pkg-config 0.29.2
-rustc 1.100.0 (0ef1bc386 2026-11-09)
-rust-version 1.100.0
+rustc 1.101.0 (4fe83d837 2026-12-22)
+rust-version 1.101.0
 wasm-tools 1.264.0
 cargo-zigbuild 0.24.1
 ldd (GNU libc) 2.44
