@@ -548,7 +548,10 @@ pub(crate) mod app_config {
 
     #[utoipa::path(get, path = "/v1/app-config", tag = "app policy", responses((status = 200, content((AppConfigResponse = "application/json"), (String = "application/toml")))))]
     // backcompat: 0.43, delete this endpoint after 0.43 in favor of `GET /v1/app-policy`.
-    #[deprecated(note = "use `GET /v1/app-policy` and `app_config_digest` from `GET /v1/info`")]
+    #[deprecated(
+        since = "0.43.0",
+        note = "use `GET /v1/app-policy` and `app_config_digest` from `GET /v1/info`"
+    )]
     pub(crate) async fn get(
         State(state): State<Arc<WebApiState>>,
         accept: AppConfigAcceptHeader,
@@ -562,7 +565,7 @@ pub(crate) mod app_config {
 
     #[utoipa::path(get, path = "/v1/app-config-digest", tag = "app policy", responses((status = 200, content((String = "text/plain"), (String = "application/json")))))]
     // backcompat: 0.43, delete this endpoint after 0.43 in favor of `GET /v1/info`.
-    #[deprecated(note = "use `app_config_digest` from `GET /v1/info`")]
+    #[deprecated(since = "0.43.0", note = "use `app_config_digest` from `GET /v1/info`")]
     pub(crate) async fn digest(
         State(state): State<Arc<WebApiState>>,
         accept: TextDefaultAcceptHeader,
@@ -811,7 +814,7 @@ pub(crate) mod admin {
         ))
     )]
     // backcompat: 0.43, delete this endpoint after 0.43 in favor of `GET /v1/info`.
-    #[deprecated(note = "use `GET /v1/info`")]
+    #[deprecated(since = "0.43.0", note = "use `GET /v1/info`")]
     pub(crate) async fn node_run_id(accept: TextDefaultAcceptHeader) -> Response {
         let id = concepts::storage::initialize_node_run_id();
         match accept.into() {
@@ -1172,7 +1175,10 @@ pub(crate) mod admin {
     )
 )]
 // backcompat: 0.43, delete this endpoint after 0.43 in favor of local ID generation.
-#[deprecated(note = "generate execution IDs locally, e.g. `obelisk generate execution-id`")]
+#[deprecated(
+    since = "0.43.0",
+    note = "generate execution IDs locally, e.g. `obelisk generate execution-id`"
+)]
 async fn execution_id_generate(
     _: State<Arc<WebApiState>>,
     accept: TextDefaultAcceptHeader,
@@ -4391,7 +4397,7 @@ pub(crate) mod deployment {
         ))
     )]
     // backcompat: 0.43, delete this endpoint after 0.43 in favor of `GET /v1/info`.
-    #[deprecated(note = "use `deployment_id` from `GET /v1/info`")]
+    #[deprecated(since = "0.43.0", note = "use `deployment_id` from `GET /v1/info`")]
     pub(crate) async fn current(
         state: State<Arc<WebApiState>>,
         accept: TextDefaultAcceptHeader,
@@ -4630,7 +4636,10 @@ pub(crate) mod deployment {
         )
     )]
     // backcompat: 0.43, delete this endpoint after 0.43 in favor of `PUT /v1/deployments/{deployment_id}`.
-    #[deprecated(note = "use `PUT /v1/deployments/{deployment_id}` with a client-generated ID")]
+    #[deprecated(
+        since = "0.43.0",
+        note = "use `PUT /v1/deployments/{deployment_id}` with a client-generated ID"
+    )]
     #[instrument(skip_all)]
     pub(crate) async fn submit_post(
         state: State<Arc<WebApiState>>,

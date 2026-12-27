@@ -419,6 +419,12 @@ pub(crate) fn project_dirs() -> Option<ProjectDirs> {
     ProjectDirs::from("", "obelisk", "obelisk")
 }
 
+#[derive(Copy, Clone, PartialEq, Eq, PartialOrd)]
+enum FunctionMetadataVerbosity {
+    ExportsOnly,
+    ExportsAndImports,
+}
+
 #[cfg(test)]
 mod app_policy_tests {
     use super::*;
@@ -672,10 +678,4 @@ methods = ['GET']
             );
         }
     }
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, PartialOrd)]
-enum FunctionMetadataVerbosity {
-    ExportsOnly,
-    ExportsAndImports,
 }
