@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Breaking**: `allowed_host` patterns with a trailing wildcard such as `192.168.1.*` match only
+  IPv4 addresses. They also matched hostnames such as `192.168.1.example.net`, which could receive
+  requests and secrets meant for the address range. Wildcards other than `*`, `*.` followed by a
+  domain, and 1 to 3 IPv4 octets followed by `.*` are now configuration errors, for example
+  `api.example.*`, `192.168.1*` and `*example.com`. See
+  [GHSA-rpxj-ggv7-4jwh](https://github.com/obeli-sk/obelisk/security/advisories/GHSA-rpxj-ggv7-4jwh).
+
 ### Changed
 
 - With `[database.sqlite.litestream] sync = "deployments"`, commits that only need a local fsync
