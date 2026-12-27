@@ -913,186 +913,6 @@ async fn advance(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{format_execution_failure, pause_delays_in_replay, pause_submitted_in_replay};
-    use jiff::Timestamp;
-    use rest_types::replay::{AdvanceRequestSer, CapturedWriteSer};
-    use serde_json::json;
-
-    #[test]
-    fn value_too_large_failure_names_kind_and_limit() {
-        let failure = concepts::FinishedExecutionFailure {
-            kind: concepts::ExecutionFailureKind::ValueTooLarge,
-            reason: Some("workflow result exceeds the 1048576-byte persisted value limit".into()),
-            detail: None,
-        };
-
-        assert_eq!(
-            format_execution_failure(&failure),
-            "Execution failure (ValueTooLarge): `workflow result exceeds the 1048576-byte persisted value limit`"
-        );
-    }
-
-    #[test]
-    fn pause_submitted_marks_only_new_child_requests_as_paused() {
-        let current_time: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
-        let mut advance_request = serde_json::from_value::<AdvanceRequestSer>(json!({
-            "captured_writes": [
-                {
-                    "type": "append_batch",
-                    "execution_id": "Exec_01",
-                    "version": 1,
-                    "events": []
-                },
-                {
-                    "type": "append_batch_create_new_execution",
-                    "events": [],
-                    "execution_id": "Exec_01",
-                    "version": 2,
-                    "child_requests": [
-                        {
-                            "execution_id": "Exec_02",
-                            "ffqn": "pkg:ifc/fn",
-                            "params": [],
-                            "parent_execution_id": null,
-                            "parent_join_set_id": null,
-                            "scheduled_at": current_time,
-                            "component_id": {
-                                "component_type": "workflow",
-                                "name": "wf",
-                                "component_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                            },
-                            "deployment_id": "Dep_01",
-                            "created_at": current_time,
-                            "metadata": {},
-                            "scheduled_by": null,
-                            "paused": false
-                        }
-                    ],
-                    "backtraces": []
-                }
-            ]
-        }))
-        .unwrap();
-        pause_submitted_in_replay(&mut advance_request);
-
-        match &advance_request.captured_writes[0] {
-            CapturedWriteSer::AppendBatch { .. } => {}
-            other => panic!("expected first write to remain append_batch, got {other:?}"),
-        }
-
-        match &advance_request.captured_writes[1] {
-            CapturedWriteSer::AppendBatchCreateNewExecution { child_requests, .. } => {
-                assert_eq!(child_requests.len(), 1);
-                assert!(child_requests[0].paused);
-            }
-            other => panic!(
-                "expected second write to remain append_batch_create_new_execution, got {other:?}"
-            ),
-        }
-    }
-
-    #[test]
-    fn pause_delays_marks_only_delay_requests_as_paused() {
-        let current_time: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
-        let execution_id = concepts::ExecutionId::generate();
-        let delay_join_set_id = concepts::JoinSetId::new(
-            concepts::JoinSetKind::Generated,
-            concepts::StrVariant::Static("delay"),
-        )
-        .unwrap();
-        let child_join_set_id = concepts::JoinSetId::new(
-            concepts::JoinSetKind::Generated,
-            concepts::StrVariant::Static("child"),
-        )
-        .unwrap();
-        let delay_id = concepts::prefixed_ulid::DelayId::new(&execution_id, &delay_join_set_id);
-        let child_execution_id = execution_id.next_level(&child_join_set_id);
-        let mut advance_request = AdvanceRequestSer {
-            persist_backtrace: true,
-            captured_writes: vec![
-                CapturedWriteSer::Append {
-                    execution_id: execution_id.to_string(),
-                    version: 1,
-                    event: concepts::storage::AppendRequest {
-                        created_at: current_time,
-                        event: concepts::storage::ExecutionRequest::HistoryEvent {
-                            event: concepts::storage::HistoryEvent::JoinSetRequest {
-                                join_set_id: delay_join_set_id,
-                                request: concepts::storage::JoinSetRequest::DelayRequest {
-                                    delay_id,
-                                    expires_at: current_time,
-                                    schedule_at: concepts::storage::HistoryEventScheduleAt::Now,
-                                    paused: false,
-                                },
-                            },
-                        },
-                    },
-                    backtraces: vec![],
-                },
-                CapturedWriteSer::AppendBatch {
-                    execution_id: execution_id.to_string(),
-                    version: 2,
-                    events: vec![concepts::storage::AppendRequest {
-                        created_at: current_time,
-                        event: concepts::storage::ExecutionRequest::HistoryEvent {
-                            event: concepts::storage::HistoryEvent::JoinSetRequest {
-                                join_set_id: child_join_set_id,
-                                request: concepts::storage::JoinSetRequest::ChildExecutionRequest {
-                                    child_execution_id,
-                                    target_ffqn: "testing:fibo/fibo.fibo".parse().unwrap(),
-                                    params: concepts::storage::PersistedParams::Inline(
-                                        concepts::Params::empty(),
-                                    ),
-                                    params_hash: None,
-                                    result: Ok(()),
-                                },
-                            },
-                        },
-                    }],
-                    backtraces: vec![],
-                },
-            ],
-        };
-
-        pause_delays_in_replay(&mut advance_request);
-
-        match &advance_request.captured_writes[0] {
-            CapturedWriteSer::Append { event, .. } => {
-                let concepts::storage::ExecutionRequest::HistoryEvent {
-                    event:
-                        concepts::storage::HistoryEvent::JoinSetRequest {
-                            request: concepts::storage::JoinSetRequest::DelayRequest { paused, .. },
-                            ..
-                        },
-                } = &event.event
-                else {
-                    panic!("expected append history event with delay request");
-                };
-                assert!(*paused);
-            }
-            other => panic!("expected first write to remain append, got {other:?}"),
-        }
-
-        match &advance_request.captured_writes[1] {
-            CapturedWriteSer::AppendBatch { events, .. } => {
-                let concepts::storage::ExecutionRequest::HistoryEvent {
-                    event:
-                        concepts::storage::HistoryEvent::JoinSetRequest {
-                            request: concepts::storage::JoinSetRequest::ChildExecutionRequest { .. },
-                            ..
-                        },
-                } = &events[0].event
-                else {
-                    panic!("expected batch history event with child request");
-                };
-            }
-            other => panic!("expected second write to remain append_batch, got {other:?}"),
-        }
-    }
-}
-
 #[expect(clippy::struct_excessive_bools)]
 struct ExecutionListQuery {
     ffqn: Option<String>,
@@ -1783,4 +1603,184 @@ async fn upgrade(
     .context("upgrade failed")?;
 
     print_outcome(json, "upgraded", "Upgraded")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_execution_failure, pause_delays_in_replay, pause_submitted_in_replay};
+    use jiff::Timestamp;
+    use rest_types::replay::{AdvanceRequestSer, CapturedWriteSer};
+    use serde_json::json;
+
+    #[test]
+    fn value_too_large_failure_names_kind_and_limit() {
+        let failure = concepts::FinishedExecutionFailure {
+            kind: concepts::ExecutionFailureKind::ValueTooLarge,
+            reason: Some("workflow result exceeds the 1048576-byte persisted value limit".into()),
+            detail: None,
+        };
+
+        assert_eq!(
+            format_execution_failure(&failure),
+            "Execution failure (ValueTooLarge): `workflow result exceeds the 1048576-byte persisted value limit`"
+        );
+    }
+
+    #[test]
+    fn pause_submitted_marks_only_new_child_requests_as_paused() {
+        let current_time: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let mut advance_request = serde_json::from_value::<AdvanceRequestSer>(json!({
+            "captured_writes": [
+                {
+                    "type": "append_batch",
+                    "execution_id": "Exec_01",
+                    "version": 1,
+                    "events": []
+                },
+                {
+                    "type": "append_batch_create_new_execution",
+                    "events": [],
+                    "execution_id": "Exec_01",
+                    "version": 2,
+                    "child_requests": [
+                        {
+                            "execution_id": "Exec_02",
+                            "ffqn": "pkg:ifc/fn",
+                            "params": [],
+                            "parent_execution_id": null,
+                            "parent_join_set_id": null,
+                            "scheduled_at": current_time,
+                            "component_id": {
+                                "component_type": "workflow",
+                                "name": "wf",
+                                "component_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                            },
+                            "deployment_id": "Dep_01",
+                            "created_at": current_time,
+                            "metadata": {},
+                            "scheduled_by": null,
+                            "paused": false
+                        }
+                    ],
+                    "backtraces": []
+                }
+            ]
+        }))
+        .unwrap();
+        pause_submitted_in_replay(&mut advance_request);
+
+        match &advance_request.captured_writes[0] {
+            CapturedWriteSer::AppendBatch { .. } => {}
+            other => panic!("expected first write to remain append_batch, got {other:?}"),
+        }
+
+        match &advance_request.captured_writes[1] {
+            CapturedWriteSer::AppendBatchCreateNewExecution { child_requests, .. } => {
+                assert_eq!(child_requests.len(), 1);
+                assert!(child_requests[0].paused);
+            }
+            other => panic!(
+                "expected second write to remain append_batch_create_new_execution, got {other:?}"
+            ),
+        }
+    }
+
+    #[test]
+    fn pause_delays_marks_only_delay_requests_as_paused() {
+        let current_time: Timestamp = "2026-01-01T00:00:00Z".parse().unwrap();
+        let execution_id = concepts::ExecutionId::generate();
+        let delay_join_set_id = concepts::JoinSetId::new(
+            concepts::JoinSetKind::Generated,
+            concepts::StrVariant::Static("delay"),
+        )
+        .unwrap();
+        let child_join_set_id = concepts::JoinSetId::new(
+            concepts::JoinSetKind::Generated,
+            concepts::StrVariant::Static("child"),
+        )
+        .unwrap();
+        let delay_id = concepts::prefixed_ulid::DelayId::new(&execution_id, &delay_join_set_id);
+        let child_execution_id = execution_id.next_level(&child_join_set_id);
+        let mut advance_request = AdvanceRequestSer {
+            persist_backtrace: true,
+            captured_writes: vec![
+                CapturedWriteSer::Append {
+                    execution_id: execution_id.to_string(),
+                    version: 1,
+                    event: concepts::storage::AppendRequest {
+                        created_at: current_time,
+                        event: concepts::storage::ExecutionRequest::HistoryEvent {
+                            event: concepts::storage::HistoryEvent::JoinSetRequest {
+                                join_set_id: delay_join_set_id,
+                                request: concepts::storage::JoinSetRequest::DelayRequest {
+                                    delay_id,
+                                    expires_at: current_time,
+                                    schedule_at: concepts::storage::HistoryEventScheduleAt::Now,
+                                    paused: false,
+                                },
+                            },
+                        },
+                    },
+                    backtraces: vec![],
+                },
+                CapturedWriteSer::AppendBatch {
+                    execution_id: execution_id.to_string(),
+                    version: 2,
+                    events: vec![concepts::storage::AppendRequest {
+                        created_at: current_time,
+                        event: concepts::storage::ExecutionRequest::HistoryEvent {
+                            event: concepts::storage::HistoryEvent::JoinSetRequest {
+                                join_set_id: child_join_set_id,
+                                request: concepts::storage::JoinSetRequest::ChildExecutionRequest {
+                                    child_execution_id,
+                                    target_ffqn: "testing:fibo/fibo.fibo".parse().unwrap(),
+                                    params: concepts::storage::PersistedParams::Inline(
+                                        concepts::Params::empty(),
+                                    ),
+                                    params_hash: None,
+                                    result: Ok(()),
+                                },
+                            },
+                        },
+                    }],
+                    backtraces: vec![],
+                },
+            ],
+        };
+
+        pause_delays_in_replay(&mut advance_request);
+
+        match &advance_request.captured_writes[0] {
+            CapturedWriteSer::Append { event, .. } => {
+                let concepts::storage::ExecutionRequest::HistoryEvent {
+                    event:
+                        concepts::storage::HistoryEvent::JoinSetRequest {
+                            request: concepts::storage::JoinSetRequest::DelayRequest { paused, .. },
+                            ..
+                        },
+                } = &event.event
+                else {
+                    panic!("expected append history event with delay request");
+                };
+                assert!(*paused);
+            }
+            other => panic!("expected first write to remain append, got {other:?}"),
+        }
+
+        match &advance_request.captured_writes[1] {
+            CapturedWriteSer::AppendBatch { events, .. } => {
+                let concepts::storage::ExecutionRequest::HistoryEvent {
+                    event:
+                        concepts::storage::HistoryEvent::JoinSetRequest {
+                            request: concepts::storage::JoinSetRequest::ChildExecutionRequest { .. },
+                            ..
+                        },
+                } = &events[0].event
+                else {
+                    panic!("expected batch history event with child request");
+                };
+            }
+            other => panic!("expected second write to remain append_batch, got {other:?}"),
+        }
+    }
 }

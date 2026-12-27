@@ -1468,467 +1468,6 @@ pub(crate) struct CancelCommand {
     pub(crate) json: bool,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn since_takes_a_time_or_a_duration_ago() {
-        let time: jiff::Timestamp = "2026-11-22T15:28:01.548908094Z".parse().unwrap();
-        assert_eq!(parse_since("2026-11-22T15:28:01.548908094Z"), Ok(time));
-        let ago = jiff::Timestamp::now().duration_since(parse_since("30m").unwrap());
-        assert!(
-            (ago - jiff::SignedDuration::from_mins(30)).abs() < jiff::SignedDuration::from_secs(5),
-            "{ago:?}"
-        );
-        assert!(parse_since("yesterday").is_err());
-    }
-    #[test]
-    fn deployment_sources_default_to_project_file_without_overriding_empty_or_ids() {
-        use clap::Parser as _;
-        let parse = |prefix: &[&str], action: &str, suffix: &[&str]| {
-            let args = Args::try_parse_from(
-                prefix
-                    .iter()
-                    .copied()
-                    .chain([action])
-                    .chain(suffix.iter().copied()),
-            )
-            .unwrap();
-            match args.command {
-                Subcommand::Deployment(DeploymentArgs { command, .. }) => command,
-                Subcommand::Cloud(CloudArgs {
-                    command:
-                        Cloud::App(CloudAppTarget {
-                            command: CloudApp::Deployment { command, .. },
-                            ..
-                        }),
-                    ..
-                }) => command.into(),
-                _ => panic!("expected deployment"),
-            }
-        };
-        for (prefix, actions) in [
-            (
-                vec!["obelisk", "deployment"],
-                &["submit", "enqueue", "apply"][..],
-            ),
-            (
-                vec!["obelisk", "cloud", "app", "deployment"],
-                &["submit"][..],
-            ),
-        ] {
-            if prefix.contains(&"cloud") {
-                // Cloud apps activate deployments by applying a draft.
-                for action in ["enqueue", "apply"] {
-                    assert!(Args::try_parse_from(prefix.iter().copied().chain([action])).is_err());
-                }
-            }
-            for &action in actions {
-                for suffix in [
-                    vec![],
-                    vec!["--empty-deployment"],
-                    vec!["--empty"],
-                    vec!["other.toml"],
-                ] {
-                    let command = parse(&prefix, action, &suffix);
-                    let (path, empty) = match command {
-                        Deployment::Submit(DeploymentSubmit { file, empty, .. }) => (file, empty),
-                        Deployment::Apply { source, empty, .. }
-                        | Deployment::Enqueue { source, empty, .. } => (
-                            source.map(|source| match source {
-                                DeploymentSource::File(path) => path,
-                                DeploymentSource::Id(_) => panic!("expected file"),
-                            }),
-                            empty,
-                        ),
-                        _ => panic!("expected submission"),
-                    };
-                    assert_eq!(empty, suffix.first().is_some_and(|s| s.starts_with("--")));
-                    assert_eq!(
-                        path,
-                        if empty {
-                            None
-                        } else {
-                            Some(PathBuf::from(
-                                suffix.first().copied().unwrap_or("deployment.toml"),
-                            ))
-                        }
-                    );
-                }
-                assert!(
-                    Args::try_parse_from(prefix.iter().copied().chain([
-                        action,
-                        "other.toml",
-                        "--empty-deployment"
-                    ]))
-                    .is_err()
-                );
-                if action != "submit" {
-                    let id = concepts::prefixed_ulid::DeploymentId::generate().to_string();
-                    let command = parse(&prefix, action, &[&id]);
-                    assert!(matches!(
-                        command,
-                        Deployment::Apply {
-                            source: Some(DeploymentSource::Id(_)),
-                            ..
-                        } | Deployment::Enqueue {
-                            source: Some(DeploymentSource::Id(_)),
-                            ..
-                        }
-                    ));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn cli_command_tree_is_valid() {
-        <Args as clap::CommandFactory>::command().debug_assert();
-    }
-
-    #[test]
-    fn deployment_verify_accepts_only_deployment_inputs() {
-        let args = Args::try_parse_from([
-            "obelisk",
-            "deployment",
-            "verify",
-            "-d",
-            "deployment.toml",
-            "--api-url",
-            "https://cloud.example.test",
-        ])
-        .unwrap();
-        let Subcommand::Deployment(args) = args.command else {
-            panic!()
-        };
-        assert_eq!(args.token.api_url, "https://cloud.example.test");
-        let Deployment::Verify(verify) = args.command else {
-            panic!()
-        };
-        assert_eq!(verify.deployment, PathBuf::from("deployment.toml"));
-        // Verification is local, so the cloud app tree does not offer it.
-        assert!(
-            Args::try_parse_from([
-                "obelisk",
-                "cloud",
-                "app",
-                "deployment",
-                "verify",
-                "-d",
-                "deployment.toml"
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn deployment_verify_rejects_policy_and_repair_flags() {
-        for flag in [
-            "--app-config",
-            "--server-config",
-            "--fix",
-            "--fix-app-exec-permissions",
-            "--allow-unavailable-runtime-config",
-        ] {
-            assert!(
-                Args::try_parse_from([
-                    "obelisk",
-                    "deployment",
-                    "verify",
-                    "-d",
-                    "deployment.toml",
-                    flag
-                ])
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn direct_connection_flags_work_before_and_after_subcommands() {
-        for command in [
-            vec!["deployment", "--api-url", "http://example.test", "list"],
-            vec!["deployment", "list", "--api-url", "http://example.test"],
-        ] {
-            let args = Args::try_parse_from(std::iter::once("obelisk").chain(command)).unwrap();
-            let Subcommand::Deployment(args) = args.command else {
-                panic!()
-            };
-            assert_eq!(args.token.api_url, "http://example.test");
-        }
-    }
-
-    #[test]
-    fn server_api_token_must_not_be_empty() {
-        let err =
-            Args::try_parse_from(["obelisk", "server", "run", "--api-token", ""]).unwrap_err();
-
-        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
-        assert!(err.to_string().contains("API token must not be empty"));
-    }
-
-    #[test]
-    fn cloud_credentials_are_rejected_on_auth() {
-        let parse = |command: &[&str]| {
-            Args::try_parse_from(["obelisk", "cloud"].iter().chain(command))
-                .map(|_| ())
-                .map_err(|err| err.kind())
-        };
-        for flag in [["--api-token", "t"], ["--account", "a@b"]] {
-            for command in [["token", "list"], ["app", "list"]] {
-                assert_eq!(parse(&[command[0], command[1], flag[0], flag[1]]), Ok(()));
-            }
-            assert_eq!(parse(&["app", "status", flag[0], flag[1]]), Ok(()));
-            for command in [
-                &["auth", "login"][..],
-                &["auth", "status"],
-                &["auth", "logout"],
-            ] {
-                let command = [command, &flag[..]].concat();
-                if command.starts_with(&["auth", "login"]) && flag[0] == "--account" {
-                    assert_eq!(parse(&command), Ok(()));
-                } else {
-                    assert_eq!(
-                        parse(&command),
-                        Err(clap::error::ErrorKind::UnknownArgument)
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn cloud_login_accepts_alias_and_default() {
-        let args = Args::try_parse_from([
-            "obelisk",
-            "cloud",
-            "auth",
-            "login",
-            "https://example.test/staging/api",
-            "--account",
-            "staging",
-            "--default",
-            "--no-browser",
-        ])
-        .unwrap();
-        let Subcommand::Cloud(CloudArgs {
-            command:
-                Cloud::Auth(CloudAuth::Login {
-                    api_url,
-                    account,
-                    default,
-                    no_browser,
-                }),
-            ..
-        }) = args.command
-        else {
-            panic!()
-        };
-        assert_eq!(api_url.as_deref(), Some("https://example.test/staging/api"));
-        assert_eq!(account.as_deref(), Some("staging"));
-        assert!(default);
-        assert!(no_browser);
-        assert!(
-            Args::try_parse_from(["obelisk", "cloud", "auth", "login", "--account", ""]).is_err()
-        );
-    }
-
-    #[test]
-    fn execution_submit_follow_logs_accepts_no_reconnect() {
-        let args = Args::try_parse_from([
-            "obelisk",
-            "execution",
-            "submit",
-            "--follow-logs",
-            "--no-reconnect",
-            "--show-derived",
-            "example:pkg/interface.function",
-        ])
-        .unwrap();
-
-        let Subcommand::Execution(ExecutionArgs {
-            command:
-                Execution::Submit {
-                    follow,
-                    follow_logs,
-                    show_derived,
-                    no_reconnect,
-                    ..
-                },
-            ..
-        }) = args.command
-        else {
-            panic!("expected execution submit");
-        };
-        assert!(!follow);
-        assert!(follow_logs);
-        assert!(no_reconnect);
-        assert!(show_derived);
-
-        let err = Args::try_parse_from([
-            "obelisk",
-            "execution",
-            "submit",
-            "--show-derived",
-            "example:pkg/interface.function",
-        ])
-        .unwrap_err();
-        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
-    }
-
-    #[test]
-    fn admin_plural_delete_accepts_multiple_ids() {
-        let first = ExecutionId::generate();
-        let second = ExecutionId::generate();
-        let args = Args::try_parse_from([
-            "obelisk".to_owned(),
-            "admin".to_owned(),
-            "executions".to_owned(),
-            "delete".to_owned(),
-            first.to_string(),
-            second.to_string(),
-            "--force".to_owned(),
-        ])
-        .unwrap();
-
-        let Subcommand::Admin(AdminArgs {
-            command:
-                Admin::Executions(AdminExecutions::Delete {
-                    execution_ids,
-                    force,
-                    ..
-                }),
-            ..
-        }) = args.command
-        else {
-            panic!("expected plural admin execution deletion");
-        };
-        assert_eq!(execution_ids, [first, second]);
-        assert!(force);
-
-        let first = DeploymentId::generate();
-        let second = DeploymentId::generate();
-        let args = Args::try_parse_from([
-            "obelisk".to_owned(),
-            "admin".to_owned(),
-            "deployments".to_owned(),
-            "delete".to_owned(),
-            first.to_string(),
-            second.to_string(),
-            "--delete-executions".to_owned(),
-            "--force".to_owned(),
-        ])
-        .unwrap();
-        let Subcommand::Admin(AdminArgs {
-            command:
-                Admin::Deployments(AdminDeployments::Delete {
-                    deployment_ids,
-                    delete_executions,
-                    force,
-                    ..
-                }),
-            ..
-        }) = args.command
-        else {
-            panic!("expected plural admin deployment deletion");
-        };
-        assert_eq!(deployment_ids, [first, second]);
-        assert!(delete_executions);
-        assert!(force);
-
-        let args = Args::try_parse_from([
-            "obelisk",
-            "admin",
-            "deployments",
-            "retain",
-            "--count",
-            "10",
-            "--delete-executions",
-            "--force",
-        ])
-        .unwrap();
-        let Subcommand::Admin(AdminArgs {
-            command:
-                Admin::Deployments(AdminDeployments::Retain {
-                    count,
-                    delete_executions,
-                    force,
-                    ..
-                }),
-            ..
-        }) = args.command
-        else {
-            panic!("expected deployment retention");
-        };
-        assert_eq!(count, Some(10));
-        assert!(delete_executions);
-        assert!(force);
-
-        assert!(
-            Args::try_parse_from([
-                "obelisk",
-                "admin",
-                "deployments",
-                "retain",
-                "--count",
-                "10",
-                "--force",
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn admin_retention_accepts_exactly_one_selector() {
-        let args = Args::try_parse_from([
-            "obelisk",
-            "admin",
-            "executions",
-            "retain",
-            "--max-age",
-            "30d",
-        ])
-        .unwrap();
-        let Subcommand::Admin(AdminArgs {
-            command: Admin::Executions(AdminExecutions::Retain { count, max_age, .. }),
-            ..
-        }) = args.command
-        else {
-            panic!("expected execution retention");
-        };
-        assert_eq!(count, None);
-        assert_eq!(max_age, Some(std::time::Duration::from_hours(30 * 24)));
-        assert!(Args::try_parse_from(["obelisk", "admin", "executions", "retain"]).is_err());
-        assert!(
-            Args::try_parse_from([
-                "obelisk",
-                "admin",
-                "executions",
-                "retain",
-                "--count",
-                "10",
-                "--max-age",
-                "30d",
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn admin_singular_resource_group_is_rejected() {
-        let err = Args::try_parse_from([
-            "obelisk",
-            "admin",
-            "execution",
-            "delete",
-            &ExecutionId::generate().to_string(),
-        ])
-        .unwrap_err();
-
-        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
-    }
-}
-
 pub(crate) fn non_empty_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|value| !value.is_empty())
 }
@@ -2446,4 +1985,465 @@ fn parse_since(value: &str) -> Result<jiff::Timestamp, String> {
     jiff::Timestamp::now()
         .checked_sub(ago)
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn since_takes_a_time_or_a_duration_ago() {
+        let time: jiff::Timestamp = "2026-11-22T15:28:01.548908094Z".parse().unwrap();
+        assert_eq!(parse_since("2026-11-22T15:28:01.548908094Z"), Ok(time));
+        let ago = jiff::Timestamp::now().duration_since(parse_since("30m").unwrap());
+        assert!(
+            (ago - jiff::SignedDuration::from_mins(30)).abs() < jiff::SignedDuration::from_secs(5),
+            "{ago:?}"
+        );
+        assert!(parse_since("yesterday").is_err());
+    }
+    #[test]
+    fn deployment_sources_default_to_project_file_without_overriding_empty_or_ids() {
+        use clap::Parser as _;
+        let parse = |prefix: &[&str], action: &str, suffix: &[&str]| {
+            let args = Args::try_parse_from(
+                prefix
+                    .iter()
+                    .copied()
+                    .chain([action])
+                    .chain(suffix.iter().copied()),
+            )
+            .unwrap();
+            match args.command {
+                Subcommand::Deployment(DeploymentArgs { command, .. }) => command,
+                Subcommand::Cloud(CloudArgs {
+                    command:
+                        Cloud::App(CloudAppTarget {
+                            command: CloudApp::Deployment { command, .. },
+                            ..
+                        }),
+                    ..
+                }) => command.into(),
+                _ => panic!("expected deployment"),
+            }
+        };
+        for (prefix, actions) in [
+            (
+                vec!["obelisk", "deployment"],
+                &["submit", "enqueue", "apply"][..],
+            ),
+            (
+                vec!["obelisk", "cloud", "app", "deployment"],
+                &["submit"][..],
+            ),
+        ] {
+            if prefix.contains(&"cloud") {
+                // Cloud apps activate deployments by applying a draft.
+                for action in ["enqueue", "apply"] {
+                    assert!(Args::try_parse_from(prefix.iter().copied().chain([action])).is_err());
+                }
+            }
+            for &action in actions {
+                for suffix in [
+                    vec![],
+                    vec!["--empty-deployment"],
+                    vec!["--empty"],
+                    vec!["other.toml"],
+                ] {
+                    let command = parse(&prefix, action, &suffix);
+                    let (path, empty) = match command {
+                        Deployment::Submit(DeploymentSubmit { file, empty, .. }) => (file, empty),
+                        Deployment::Apply { source, empty, .. }
+                        | Deployment::Enqueue { source, empty, .. } => (
+                            source.map(|source| match source {
+                                DeploymentSource::File(path) => path,
+                                DeploymentSource::Id(_) => panic!("expected file"),
+                            }),
+                            empty,
+                        ),
+                        _ => panic!("expected submission"),
+                    };
+                    assert_eq!(empty, suffix.first().is_some_and(|s| s.starts_with("--")));
+                    assert_eq!(
+                        path,
+                        if empty {
+                            None
+                        } else {
+                            Some(PathBuf::from(
+                                suffix.first().copied().unwrap_or("deployment.toml"),
+                            ))
+                        }
+                    );
+                }
+                assert!(
+                    Args::try_parse_from(prefix.iter().copied().chain([
+                        action,
+                        "other.toml",
+                        "--empty-deployment"
+                    ]))
+                    .is_err()
+                );
+                if action != "submit" {
+                    let id = concepts::prefixed_ulid::DeploymentId::generate().to_string();
+                    let command = parse(&prefix, action, &[&id]);
+                    assert!(matches!(
+                        command,
+                        Deployment::Apply {
+                            source: Some(DeploymentSource::Id(_)),
+                            ..
+                        } | Deployment::Enqueue {
+                            source: Some(DeploymentSource::Id(_)),
+                            ..
+                        }
+                    ));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cli_command_tree_is_valid() {
+        <Args as clap::CommandFactory>::command().debug_assert();
+    }
+
+    #[test]
+    fn deployment_verify_accepts_only_deployment_inputs() {
+        let args = Args::try_parse_from([
+            "obelisk",
+            "deployment",
+            "verify",
+            "-d",
+            "deployment.toml",
+            "--api-url",
+            "https://cloud.example.test",
+        ])
+        .unwrap();
+        let Subcommand::Deployment(args) = args.command else {
+            panic!()
+        };
+        assert_eq!(args.token.api_url, "https://cloud.example.test");
+        let Deployment::Verify(verify) = args.command else {
+            panic!()
+        };
+        assert_eq!(verify.deployment, PathBuf::from("deployment.toml"));
+        // Verification is local, so the cloud app tree does not offer it.
+        assert!(
+            Args::try_parse_from([
+                "obelisk",
+                "cloud",
+                "app",
+                "deployment",
+                "verify",
+                "-d",
+                "deployment.toml"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn deployment_verify_rejects_policy_and_repair_flags() {
+        for flag in [
+            "--app-config",
+            "--server-config",
+            "--fix",
+            "--fix-app-exec-permissions",
+            "--allow-unavailable-runtime-config",
+        ] {
+            assert!(
+                Args::try_parse_from([
+                    "obelisk",
+                    "deployment",
+                    "verify",
+                    "-d",
+                    "deployment.toml",
+                    flag
+                ])
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn direct_connection_flags_work_before_and_after_subcommands() {
+        for command in [
+            vec!["deployment", "--api-url", "http://example.test", "list"],
+            vec!["deployment", "list", "--api-url", "http://example.test"],
+        ] {
+            let args = Args::try_parse_from(std::iter::once("obelisk").chain(command)).unwrap();
+            let Subcommand::Deployment(args) = args.command else {
+                panic!()
+            };
+            assert_eq!(args.token.api_url, "http://example.test");
+        }
+    }
+
+    #[test]
+    fn server_api_token_must_not_be_empty() {
+        let err =
+            Args::try_parse_from(["obelisk", "server", "run", "--api-token", ""]).unwrap_err();
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
+        assert!(err.to_string().contains("API token must not be empty"));
+    }
+
+    #[test]
+    fn cloud_credentials_are_rejected_on_auth() {
+        let parse = |command: &[&str]| {
+            Args::try_parse_from(["obelisk", "cloud"].iter().chain(command))
+                .map(|_| ())
+                .map_err(|err| err.kind())
+        };
+        for flag in [["--api-token", "t"], ["--account", "a@b"]] {
+            for command in [["token", "list"], ["app", "list"]] {
+                assert_eq!(parse(&[command[0], command[1], flag[0], flag[1]]), Ok(()));
+            }
+            assert_eq!(parse(&["app", "status", flag[0], flag[1]]), Ok(()));
+            for command in [
+                &["auth", "login"][..],
+                &["auth", "status"],
+                &["auth", "logout"],
+            ] {
+                let command = [command, &flag[..]].concat();
+                if command.starts_with(&["auth", "login"]) && flag[0] == "--account" {
+                    assert_eq!(parse(&command), Ok(()));
+                } else {
+                    assert_eq!(
+                        parse(&command),
+                        Err(clap::error::ErrorKind::UnknownArgument)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cloud_login_accepts_alias_and_default() {
+        let args = Args::try_parse_from([
+            "obelisk",
+            "cloud",
+            "auth",
+            "login",
+            "https://example.test/staging/api",
+            "--account",
+            "staging",
+            "--default",
+            "--no-browser",
+        ])
+        .unwrap();
+        let Subcommand::Cloud(CloudArgs {
+            command:
+                Cloud::Auth(CloudAuth::Login {
+                    api_url,
+                    account,
+                    default,
+                    no_browser,
+                }),
+            ..
+        }) = args.command
+        else {
+            panic!()
+        };
+        assert_eq!(api_url.as_deref(), Some("https://example.test/staging/api"));
+        assert_eq!(account.as_deref(), Some("staging"));
+        assert!(default);
+        assert!(no_browser);
+        assert!(
+            Args::try_parse_from(["obelisk", "cloud", "auth", "login", "--account", ""]).is_err()
+        );
+    }
+
+    #[test]
+    fn execution_submit_follow_logs_accepts_no_reconnect() {
+        let args = Args::try_parse_from([
+            "obelisk",
+            "execution",
+            "submit",
+            "--follow-logs",
+            "--no-reconnect",
+            "--show-derived",
+            "example:pkg/interface.function",
+        ])
+        .unwrap();
+
+        let Subcommand::Execution(ExecutionArgs {
+            command:
+                Execution::Submit {
+                    follow,
+                    follow_logs,
+                    show_derived,
+                    no_reconnect,
+                    ..
+                },
+            ..
+        }) = args.command
+        else {
+            panic!("expected execution submit");
+        };
+        assert!(!follow);
+        assert!(follow_logs);
+        assert!(no_reconnect);
+        assert!(show_derived);
+
+        let err = Args::try_parse_from([
+            "obelisk",
+            "execution",
+            "submit",
+            "--show-derived",
+            "example:pkg/interface.function",
+        ])
+        .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn admin_plural_delete_accepts_multiple_ids() {
+        let first = ExecutionId::generate();
+        let second = ExecutionId::generate();
+        let args = Args::try_parse_from([
+            "obelisk".to_owned(),
+            "admin".to_owned(),
+            "executions".to_owned(),
+            "delete".to_owned(),
+            first.to_string(),
+            second.to_string(),
+            "--force".to_owned(),
+        ])
+        .unwrap();
+
+        let Subcommand::Admin(AdminArgs {
+            command:
+                Admin::Executions(AdminExecutions::Delete {
+                    execution_ids,
+                    force,
+                    ..
+                }),
+            ..
+        }) = args.command
+        else {
+            panic!("expected plural admin execution deletion");
+        };
+        assert_eq!(execution_ids, [first, second]);
+        assert!(force);
+
+        let first = DeploymentId::generate();
+        let second = DeploymentId::generate();
+        let args = Args::try_parse_from([
+            "obelisk".to_owned(),
+            "admin".to_owned(),
+            "deployments".to_owned(),
+            "delete".to_owned(),
+            first.to_string(),
+            second.to_string(),
+            "--delete-executions".to_owned(),
+            "--force".to_owned(),
+        ])
+        .unwrap();
+        let Subcommand::Admin(AdminArgs {
+            command:
+                Admin::Deployments(AdminDeployments::Delete {
+                    deployment_ids,
+                    delete_executions,
+                    force,
+                    ..
+                }),
+            ..
+        }) = args.command
+        else {
+            panic!("expected plural admin deployment deletion");
+        };
+        assert_eq!(deployment_ids, [first, second]);
+        assert!(delete_executions);
+        assert!(force);
+
+        let args = Args::try_parse_from([
+            "obelisk",
+            "admin",
+            "deployments",
+            "retain",
+            "--count",
+            "10",
+            "--delete-executions",
+            "--force",
+        ])
+        .unwrap();
+        let Subcommand::Admin(AdminArgs {
+            command:
+                Admin::Deployments(AdminDeployments::Retain {
+                    count,
+                    delete_executions,
+                    force,
+                    ..
+                }),
+            ..
+        }) = args.command
+        else {
+            panic!("expected deployment retention");
+        };
+        assert_eq!(count, Some(10));
+        assert!(delete_executions);
+        assert!(force);
+
+        assert!(
+            Args::try_parse_from([
+                "obelisk",
+                "admin",
+                "deployments",
+                "retain",
+                "--count",
+                "10",
+                "--force",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn admin_retention_accepts_exactly_one_selector() {
+        let args = Args::try_parse_from([
+            "obelisk",
+            "admin",
+            "executions",
+            "retain",
+            "--max-age",
+            "30d",
+        ])
+        .unwrap();
+        let Subcommand::Admin(AdminArgs {
+            command: Admin::Executions(AdminExecutions::Retain { count, max_age, .. }),
+            ..
+        }) = args.command
+        else {
+            panic!("expected execution retention");
+        };
+        assert_eq!(count, None);
+        assert_eq!(max_age, Some(std::time::Duration::from_hours(30 * 24)));
+        assert!(Args::try_parse_from(["obelisk", "admin", "executions", "retain"]).is_err());
+        assert!(
+            Args::try_parse_from([
+                "obelisk",
+                "admin",
+                "executions",
+                "retain",
+                "--count",
+                "10",
+                "--max-age",
+                "30d",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn admin_singular_resource_group_is_rejected() {
+        let err = Args::try_parse_from([
+            "obelisk",
+            "admin",
+            "execution",
+            "delete",
+            &ExecutionId::generate().to_string(),
+        ])
+        .unwrap_err();
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
+    }
 }
