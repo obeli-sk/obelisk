@@ -6,9 +6,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.44.0](https://github.com/obeli-sk/obelisk/compare/v0.43.0...v0.44.0)
+
+This release fixes a security issue in outbound HTTP host patterns: an IPv4 wildcard such as
+`192.168.1.*` also matched hostnames, so a component could send requests, and the secrets
+attached to the pattern, to a host outside the range. Versions 0.36.0 to 0.43.0 are affected.
+Upgrade if you use an IPv4 wildcard in `allowed_host` and the component either builds request URLs
+from untrusted input or runs code you do not fully trust, including its dependencies.
+
+Before upgrading from 0.43, check `allowed_host` patterns in `app.toml` and `deployment.toml`:
+wildcards outside the documented forms are now configuration errors.
+
+The release also fixes request URLs seen by webhooks behind a TLS-terminating proxy, activities
+stuck in `cancelling`, and deleting deployments that share a cron, and lowers SQLite memory use.
+
 ### Security
 
-- **Breaking**: `allowed_host` patterns with a trailing wildcard such as `192.168.1.*` match only
+- **Breaking:** *(http)* `allowed_host` patterns with a trailing wildcard such as `192.168.1.*` match only
   IPv4 addresses. They also matched hostnames such as `192.168.1.example.net`, which could receive
   requests and secrets meant for the address range. Wildcards other than `*`, `*.` followed by a
   domain, and 1 to 3 IPv4 octets followed by `.*` are now configuration errors, for example
