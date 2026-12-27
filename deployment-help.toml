@@ -67,8 +67,9 @@
 ## - "*" matches all HTTPS hosts on port 443
 ## - "*://*" matches http://host:80 and https://host:443 (any host, default ports)
 ## - "*://*:*" matches any scheme, any host, any port
-## - "*.example.com" matches subdomains
-## - "http://192.168.1.*" matches a /24 range
+## - "*.example.com" matches subdomains, but not example.com itself
+## - "http://192.168.1.*" matches IPv4 addresses in that /24 range, never hostnames;
+##   "192.168.*" and "192.*" work the same way
 ## - "http://localhost:*" matches localhost on any HTTP port
 ##
 ## Method restrictions:

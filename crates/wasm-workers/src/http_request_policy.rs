@@ -7,6 +7,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use std::fmt;
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use tracing::{debug, trace};
 use wasmtime_wasi_http::p2::bindings::http::types::ErrorCode;
@@ -167,9 +168,112 @@ impl MethodsPattern {
     }
 }
 
+/// Host part of a [`HostPattern`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HostMatcher {
+    /// `*`
+    Any,
+    /// A literal hostname or IP address.
+    Exact(String),
+    /// `*.example.com`, stored without the leading `*.`. Does not match the domain itself.
+    Subdomains(String),
+    /// `192.168.1.*`, stored as its 1 to 3 leading octets.
+    Ipv4Prefix(Vec<u8>),
+}
+
+impl HostMatcher {
+    fn parse(host: &str) -> Result<Self, HostPatternError> {
+        if host == "*" {
+            return Ok(HostMatcher::Any);
+        }
+        if !host.contains('*') {
+            return Ok(HostMatcher::Exact(host.to_string()));
+        }
+        let parsed = if let Some(domain) = host.strip_prefix("*.") {
+            is_domain_suffix(domain).then(|| HostMatcher::Subdomains(domain.to_string()))
+        } else if let Some(prefix) = host.strip_suffix(".*") {
+            parse_ipv4_prefix(prefix).map(HostMatcher::Ipv4Prefix)
+        } else {
+            None
+        };
+        parsed.ok_or_else(|| HostPatternError::Wildcard {
+            host: host.to_string(),
+        })
+    }
+
+    fn matches(&self, host: &str) -> bool {
+        match self {
+            HostMatcher::Any => true,
+            HostMatcher::Exact(exact) => exact == host,
+            HostMatcher::Subdomains(domain) => host
+                .strip_suffix(domain.as_str())
+                .and_then(|rest| rest.strip_suffix('.'))
+                .is_some_and(|subdomain| !subdomain.is_empty()),
+            HostMatcher::Ipv4Prefix(prefix) => host
+                .parse::<Ipv4Addr>()
+                .is_ok_and(|addr| addr.octets().starts_with(prefix)),
+        }
+    }
+
+    /// Whether `self` matches every host `inner` matches.
+    fn covers(&self, inner: &HostMatcher) -> bool {
+        match (self, inner) {
+            (HostMatcher::Any, _) => true,
+            (_, HostMatcher::Exact(host)) => self.matches(host),
+            (HostMatcher::Subdomains(outer), HostMatcher::Subdomains(domain)) => {
+                outer == domain || self.matches(domain)
+            }
+            (HostMatcher::Ipv4Prefix(outer), HostMatcher::Ipv4Prefix(inner)) => {
+                inner.starts_with(outer)
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Display for HostMatcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            HostMatcher::Any => write!(f, "*"),
+            HostMatcher::Exact(host) => write!(f, "{host}"),
+            HostMatcher::Subdomains(domain) => write!(f, "*.{domain}"),
+            HostMatcher::Ipv4Prefix(prefix) => {
+                for octet in prefix {
+                    write!(f, "{octet}.")?;
+                }
+                write!(f, "*")
+            }
+        }
+    }
+}
+
+/// A numeric last label is rejected: `*.1.5` would match IPv4 addresses.
+fn is_domain_suffix(domain: &str) -> bool {
+    let domain = domain.strip_suffix('.').unwrap_or(domain); // DNS root dot
+    domain
+        .split('.')
+        .all(|label| !label.is_empty() && !label.contains('*'))
+        && domain
+            .rsplit('.')
+            .next()
+            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn parse_ipv4_prefix(prefix: &str) -> Option<Vec<u8>> {
+    let octets = prefix
+        .split('.')
+        .map(|label| {
+            let octet = label.parse::<u8>().ok()?;
+            // `u8::from_str` also accepts `+1` and `01`.
+            (octet.to_string() == label).then_some(octet)
+        })
+        .collect::<Option<Vec<u8>>>()?;
+    (octets.len() <= 3).then_some(octets)
+}
+
 /// A parsed host pattern for matching outgoing requests.
 /// Supports wildcards: `*` means all hosts, `*.example.com` matches subdomains,
-/// `192.168.1.*` matches a /24 range.
+/// `192.168.1.*` matches IPv4 addresses in that /24 range, never hostnames.
 ///
 /// Special patterns:
 /// - `*://*` matches any scheme (http/https), any host, but only default ports (80/443).
@@ -177,7 +281,7 @@ impl MethodsPattern {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct HostPattern {
     pub scheme: SchemePattern,
-    pub host_pattern: String,
+    pub host: HostMatcher,
     pub port: PortPattern,
     /// Allowed HTTP methods.
     pub methods: MethodsPattern,
@@ -185,7 +289,10 @@ pub struct HostPattern {
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum HostPatternError {
-    #[error("wildcard `*` must be the first or last character in host pattern: `{host}`")]
+    #[error(
+        "invalid wildcard in host pattern `{host}`: use `*`, `*.` followed by a domain (`*.example.com`), \
+        or 1 to 3 IPv4 octets followed by `.*` (`192.168.1.*`)"
+    )]
     Wildcard { host: String },
     #[error("host pattern must not contain a path: `{input}`")]
     ContainsPath { input: String },
@@ -198,14 +305,14 @@ impl HostPattern {
     /// - `*://` prefix → matches both http and https
     /// - No port → default for scheme (443 for HTTPS, 80 for HTTP)
     /// - `:*` suffix → matches any port
-    /// - `*` wildcard in host must be first or last character of host portion
+    /// - Host is a literal, `*`, `*.` followed by a domain, or 1 to 3 IPv4 octets followed by `.*`
     ///
     /// Special patterns:
     /// - `*://*` matches any scheme, any host, default ports only (80 for http, 443 for https)
     /// - `*://*:*` matches any scheme, any host, any port
     ///
     /// # Errors
-    /// Returns an error if the wildcard is in the middle of the host.
+    /// Returns an error if the host wildcard is unsupported or the input contains a path.
     pub fn parse_with_methods(
         input: &str,
         methods: MethodsPattern,
@@ -254,14 +361,9 @@ impl HostPattern {
             (host_port_str.to_string(), PortPattern::Default)
         };
 
-        // Validate wildcard: must be first or last character
-        if host.contains('*') && !host.starts_with('*') && !host.ends_with('*') {
-            return Err(HostPatternError::Wildcard { host });
-        }
-
         Ok(HostPattern {
             scheme,
-            host_pattern: host,
+            host: HostMatcher::parse(&host)?,
             port,
             methods: MethodsPattern::AllMethods,
         })
@@ -298,7 +400,7 @@ impl HostPattern {
         }
 
         // Check host pattern
-        if !match_wildcard(&self.host_pattern, host) {
+        if !self.host.matches(host) {
             return false;
         }
 
@@ -314,14 +416,14 @@ impl HostPattern {
         self.scheme.covers(&inner.scheme)
             && self.port.covers(&inner.port)
             && self.methods.covers(&inner.methods)
-            && host_pattern_covers(&self.host_pattern, &inner.host_pattern)
+            && self.host.covers(&inner.host)
     }
 }
 
 impl fmt::Display for HostPattern {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // Write scheme
-        write!(f, "{}://{}", self.scheme, self.host_pattern)?;
+        write!(f, "{}://{}", self.scheme, self.host)?;
 
         // Write port
         match &self.port {
@@ -343,44 +445,6 @@ impl fmt::Display for HostPattern {
         }
         Ok(())
     }
-}
-
-/// Match a pattern with optional leading or trailing `*` wildcard.
-fn match_wildcard(pattern: &str, value: &str) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    if let Some(suffix) = pattern.strip_prefix('*') {
-        return value.ends_with(suffix);
-    }
-    if let Some(prefix) = pattern.strip_suffix('*') {
-        return value.starts_with(prefix);
-    }
-    pattern == value
-}
-
-/// Whether host wildcard `outer` matches every host `inner` matches, using the
-/// leading/trailing single-`*` grammar of [`HostPattern::parse`]. Unprovable
-/// relations (e.g. prefix wildcard vs suffix wildcard) return `false`.
-fn host_pattern_covers(outer: &str, inner: &str) -> bool {
-    if outer == inner || outer == "*" {
-        return true;
-    }
-    if let Some(suffix) = outer.strip_prefix('*') {
-        return match (inner.strip_prefix('*'), inner.strip_suffix('*')) {
-            (Some(inner_suffix), _) => inner_suffix.ends_with(suffix), // inner = *inner_suffix
-            (None, Some(_)) => false,                                  // inner = prefix*
-            (None, None) => inner.ends_with(suffix),                   // inner literal
-        };
-    }
-    if let Some(prefix) = outer.strip_suffix('*') {
-        return match (inner.strip_prefix('*'), inner.strip_suffix('*')) {
-            (Some(_), None) => false, // inner = *suffix
-            (_, Some(inner_prefix)) => inner_prefix.starts_with(prefix), // inner = inner_prefix*
-            (None, None) => inner.starts_with(prefix), // inner literal
-        };
-    }
-    false
 }
 
 /// Per-host policy entry: a host pattern with optional secrets.
@@ -445,16 +509,12 @@ pub fn audit_http_policy(hosts: &[AllowedHostConfig]) -> (String, Value) {
 
     fn entry(entry: &AllowedHostConfig) -> Value {
         let pattern = match &entry.pattern.port {
-            PortPattern::Specific(port) => format!(
-                "{}://{}:{port}",
-                entry.pattern.scheme, entry.pattern.host_pattern
-            ),
-            PortPattern::Any => format!(
-                "{}://{}:*",
-                entry.pattern.scheme, entry.pattern.host_pattern
-            ),
+            PortPattern::Specific(port) => {
+                format!("{}://{}:{port}", entry.pattern.scheme, entry.pattern.host)
+            }
+            PortPattern::Any => format!("{}://{}:*", entry.pattern.scheme, entry.pattern.host),
             PortPattern::Default => {
-                format!("{}://{}", entry.pattern.scheme, entry.pattern.host_pattern)
+                format!("{}://{}", entry.pattern.scheme, entry.pattern.host)
             }
         };
         let methods = match &entry.pattern.methods {
@@ -1051,7 +1111,7 @@ mod tests {
     fn parse_host_pattern_bare_hostname() {
         let p = HostPattern::parse("api.openai.com").unwrap();
         assert_eq!(p.scheme, SchemePattern::Https);
-        assert_eq!(p.host_pattern, "api.openai.com");
+        assert_eq!(p.host.to_string(), "api.openai.com");
         assert_eq!(p.port, PortPattern::Default);
         assert!(p.matches("https", "api.openai.com", 443, &Method::GET));
         assert!(!p.matches("http", "api.openai.com", 80, &Method::GET));
@@ -1061,7 +1121,7 @@ mod tests {
     fn parse_host_pattern_with_scheme_and_port() {
         let p = HostPattern::parse("http://localhost:8080").unwrap();
         assert_eq!(p.scheme, SchemePattern::Http);
-        assert_eq!(p.host_pattern, "localhost");
+        assert_eq!(p.host.to_string(), "localhost");
         assert_eq!(p.port, PortPattern::Specific(8080));
         assert!(p.matches("http", "localhost", 8080, &Method::GET));
         assert!(!p.matches("https", "localhost", 8080, &Method::GET));
@@ -1071,7 +1131,7 @@ mod tests {
     fn parse_host_pattern_http_default_port() {
         let p = HostPattern::parse("http://example.com").unwrap();
         assert_eq!(p.scheme, SchemePattern::Http);
-        assert_eq!(p.host_pattern, "example.com");
+        assert_eq!(p.host.to_string(), "example.com");
         assert_eq!(p.port, PortPattern::Default);
         assert!(p.matches("http", "example.com", 80, &Method::GET));
         assert!(!p.matches("http", "example.com", 8080, &Method::GET));
@@ -1083,6 +1143,10 @@ mod tests {
         assert!(p.matches("https", "api.example.com", 443, &Method::GET));
         assert!(p.matches("https", "foo.bar.example.com", 443, &Method::POST));
         assert!(!p.matches("https", "example.com", 443, &Method::GET));
+
+        // A single-label suffix is allowed.
+        let p = HostPattern::parse("*.internal").unwrap();
+        assert!(p.matches("https", "test.internal", 443, &Method::GET));
     }
 
     #[test]
@@ -1090,6 +1154,82 @@ mod tests {
         let p = HostPattern::parse("192.168.1.*").unwrap();
         assert!(p.matches("https", "192.168.1.100", 443, &Method::GET));
         assert!(!p.matches("https", "192.168.2.100", 443, &Method::GET));
+    }
+
+    #[test]
+    fn ipv4_wildcard_does_not_match_hostnames() {
+        let p = HostPattern::parse("http://192.168.1.*").unwrap();
+        assert!(p.matches("http", "192.168.1.50", 80, &Method::GET));
+        for host in [
+            "192.168.1.collect.example.net",
+            "192.168.1.5.example.net",
+            "192.168.1.",
+            "192.168.1.300",
+            "192.168.1.5.6",
+            "192.168.10.5",
+        ] {
+            assert!(!p.matches("http", host, 80, &Method::GET), "{host}");
+        }
+    }
+
+    #[test]
+    fn unsupported_host_wildcards_are_rejected() {
+        for pattern in [
+            "api.example.*",
+            "localhost*",
+            "192.168.1*",
+            "192.168.1.2.*",
+            "192.168.256.*",
+            "192.168.01.*",
+            "192.168.+1.*",
+            ".*",
+            "*example.com",
+            "*.1.5",
+            "*.",
+            "*.*",
+            "*.example.*",
+            "**",
+        ] {
+            assert!(
+                matches!(
+                    HostPattern::parse(pattern),
+                    Err(HostPatternError::Wildcard { .. })
+                ),
+                "{pattern}"
+            );
+        }
+    }
+
+    #[test]
+    fn covers_host_wildcards() {
+        let covers = |outer: &str, inner: &str| {
+            cfg(outer, MethodsPattern::AllMethods, None).covers(&cfg(
+                inner,
+                MethodsPattern::AllMethods,
+                None,
+            ))
+        };
+        for (outer, inner) in [
+            ("*", "192.168.1.*"),
+            ("*", "*.example.com"),
+            ("192.168.*", "192.168.1.*"),
+            ("192.168.1.*", "192.168.1.*"),
+            ("192.168.1.*", "192.168.1.5"),
+            ("*.example.com", "*.example.com"),
+            ("*.example.com", "*.api.example.com"),
+        ] {
+            assert!(covers(outer, inner), "{outer} should cover {inner}");
+        }
+        for (outer, inner) in [
+            ("192.168.1.*", "*"),
+            ("192.168.1.*", "192.168.*"),
+            ("192.168.1.*", "192.168.1.collect.example.net"),
+            ("*.example.com", "*.badexample.com"),
+            ("*.example.com", "example.com"),
+            ("*.example.com", "192.168.1.*"),
+        ] {
+            assert!(!covers(outer, inner), "{outer} should not cover {inner}");
+        }
     }
 
     #[test]
@@ -1122,7 +1262,7 @@ mod tests {
     fn parse_host_pattern_https_non_default_port() {
         let p = HostPattern::parse("internal.corp.com:8443").unwrap();
         assert_eq!(p.scheme, SchemePattern::Https);
-        assert_eq!(p.host_pattern, "internal.corp.com");
+        assert_eq!(p.host.to_string(), "internal.corp.com");
         assert_eq!(p.port, PortPattern::Specific(8443));
     }
 
@@ -1174,7 +1314,7 @@ mod tests {
         // `*://*` matches any scheme, any host, default ports only
         let p = HostPattern::parse("*://*").unwrap();
         assert_eq!(p.scheme, SchemePattern::Any);
-        assert_eq!(p.host_pattern, "*");
+        assert_eq!(p.host.to_string(), "*");
         assert_eq!(p.port, PortPattern::Default);
 
         // Should match http on port 80
@@ -1192,7 +1332,7 @@ mod tests {
         // `*://*:*` matches any scheme, any host, any port
         let p = HostPattern::parse("*://*:*").unwrap();
         assert_eq!(p.scheme, SchemePattern::Any);
-        assert_eq!(p.host_pattern, "*");
+        assert_eq!(p.host.to_string(), "*");
         assert_eq!(p.port, PortPattern::Any);
 
         // Should match everything
@@ -1208,7 +1348,7 @@ mod tests {
         // `http://localhost:*` matches http, localhost, any port
         let p = HostPattern::parse("http://localhost:*").unwrap();
         assert_eq!(p.scheme, SchemePattern::Http);
-        assert_eq!(p.host_pattern, "localhost");
+        assert_eq!(p.host.to_string(), "localhost");
         assert_eq!(p.port, PortPattern::Any);
 
         assert!(p.matches("http", "localhost", 80, &Method::GET));
@@ -1220,10 +1360,10 @@ mod tests {
 
     #[test]
     fn parse_host_pattern_wildcard_host_any_port() {
-        // `http://192.*:*` matches http, any host starting with 192., any port
+        // `http://192.*:*` matches http, any IPv4 address in 192.0.0.0/8, any port
         let p = HostPattern::parse("http://192.*:*").unwrap();
         assert_eq!(p.scheme, SchemePattern::Http);
-        assert_eq!(p.host_pattern, "192.*");
+        assert_eq!(p.host.to_string(), "192.*");
         assert_eq!(p.port, PortPattern::Any);
 
         assert!(p.matches("http", "192.168.1.1", 80, &Method::GET));
