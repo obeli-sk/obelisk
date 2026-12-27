@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   machines. Set `database.sqlite.pragma.cache_size` to restore the old size.
 - *(cli)* `obelisk generate new` is renamed to `obelisk generate app`. `generate new` remains as a
   hidden, deprecated alias that prints a warning.
+- *(deps)* Wasmtime 52.0.1, wasm-tools 0.264
 
 ### Fixed
 
