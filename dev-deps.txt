@@ -1,6 +1,6 @@
 cargo-edit-upgrade 0.13.14
 cargo-insta 1.49.0
-cargo-nextest 0.9.151
+cargo-nextest 0.9.152
 litecli litecli, version 1.17.1
 litestream 0.5.19
 nixpkgs-fmt 1.3.0
